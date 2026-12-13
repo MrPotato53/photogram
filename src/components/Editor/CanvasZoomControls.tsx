@@ -12,7 +12,11 @@ export function CanvasZoomControls({
   onResetZoom,
 }: CanvasZoomControlsProps) {
   return (
-    <div className="absolute top-2 right-2 flex items-center gap-1 px-2 py-1 bg-gray-900/90 backdrop-blur-sm rounded-lg shadow-lg z-10">
+    // z-50 for the same reason as the crop toolbar: during crop the Konva
+    // Stage is lifted to zIndex 40 (so the rotation dial clears the slide
+    // tabs) and its overflow padding overhangs this corner, which left these
+    // buttons unclickable while cropping.
+    <div className="absolute top-2 right-2 flex items-center gap-1 px-2 py-1 bg-gray-900/90 backdrop-blur-sm rounded-lg shadow-lg z-50">
       <button
         onClick={onZoomOut}
         className="px-2 py-1 text-xs text-gray-300 hover:bg-gray-700 rounded transition-colors"

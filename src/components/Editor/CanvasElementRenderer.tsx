@@ -4,6 +4,7 @@ import type Konva from 'konva';
 import type { Element } from '../../types';
 import { getFullImageRect } from '../../utils/photoFraming';
 import { planPhotoDraw } from '../../utils/konvaPhotoProps';
+import { useNodeFollowers } from '../../hooks/canvas/useNodeFollowers';
 
 interface CanvasElementRendererProps {
   element: Element;
@@ -67,48 +68,23 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
     [element.id, onDragStart]
   );
   const strokeRef = useRef<Konva.Rect>(null);
-  // Visual group for the content-rotation branch; synced imperatively from
-  // the interaction proxy during drag/transform (same pattern as strokeRef).
+  // Visual group for the content-rotation branch. Follows the interaction
+  // node via useNodeFollowers, same as the selection stroke.
   const clipGroupRef = useRef<Konva.Group>(null);
+  // Whichever node actually receives input: the image itself normally, or
+  // the invisible proxy Rect when content rotation splits the tree.
+  const interactiveRef = useRef<Konva.Node | null>(null);
   const handleDragMove = useCallback(
     (e: Konva.KonvaEventObject<DragEvent>) => {
-      // Parent handler FIRST: it may snap/clamp-adjust the node position.
+      // Followers (selection stroke, clip group) track the node through
+      // useNodeFollowers, including any snap adjustment this handler makes.
       onDragMove(element.id, e);
-      // Stroke is a sibling node (so selection doesn't invalidate the image
-      // cache). Konva updates e.target.x/y imperatively during drag, but the
-      // stroke's x/y props only refresh on React re-render (after drag end),
-      // so we sync it here or the border appears to lag behind. Must run
-      // AFTER onDragMove so the stroke lands on the snapped coordinates,
-      // not the raw pointer position — otherwise the border visibly
-      // detaches from the image whenever snapping displaces the node
-      // (same ordering as the content-rotation proxy's syncGroup).
-      if (strokeRef.current) {
-        strokeRef.current.x(e.target.x());
-        strokeRef.current.y(e.target.y());
-      }
     },
     [element.id, onDragMove]
   );
   const handleDragEnd = useCallback(
     (e: Konva.KonvaEventObject<DragEvent>) => {
       onDragEnd(element.id, e);
-      // Re-seat the imperatively-synced companions on the node's FINAL
-      // position. During the drag the stroke (and the rotated branch's clip
-      // Group) are moved by hand to follow the node; if the drag ends with
-      // the element's committed x/y unchanged — a swap leaves both frames
-      // put, and snap-backs do the same — React sees identical props, skips
-      // the re-render, and the stroke would be stranded wherever the pointer
-      // left it. Doing this here rather than in any one handler keeps it
-      // true for every drag path.
-      const node = e.target;
-      if (strokeRef.current) {
-        strokeRef.current.x(node.x());
-        strokeRef.current.y(node.y());
-      }
-      if (clipGroupRef.current) {
-        clipGroupRef.current.x(node.x());
-        clipGroupRef.current.y(node.y());
-      }
     },
     [element.id, onDragEnd]
   );
@@ -134,7 +110,7 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
   // Invalidate only on cache-relevant props — position changes (x/y) don't
   // require re-caching, and Transformer uses scaleX/Y during drag so width/height
   // only change on transformEnd.
-  const imageRef = useRef<Konva.Image>(null);
+  const imageRef = useRef<Konva.Image | null>(null);
   // useLayoutEffect so the cache is rebuilt synchronously before the browser
   // paints — otherwise the first post-commit paint draws with a stale cache
   // against the new dimensions, producing a one-frame flash on resize.
@@ -200,6 +176,22 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
     // different tree shape; including it here re-caches the fresh node.
     element.contentRotation,
   ]);
+
+  // Glue the decorative siblings to the interactive node. Binding to Konva's
+  // attribute-change events covers every way an element can move — drag,
+  // snap, imperative restore, aborted gesture — so no future code path has
+  // to remember to re-seat them.
+  useNodeFollowers(
+    interactiveRef,
+    [strokeRef, clipGroupRef],
+    [
+      element.id,
+      isSelected,
+      isBeingCropped,
+      (element.contentRotation ?? 0) !== 0,
+      loadedImage,
+    ]
+  );
 
   const isDraggable = !element.locked && !cropModeElementId;
 
@@ -377,15 +369,6 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
   // pattern as the selection-stroke sync above. The zero-rotation path
   // below is byte-identical to the pre-feature renderer.
   if (plan.kind === 'rotated') {
-    const syncGroup = (node: Konva.Node) => {
-      const g = clipGroupRef.current;
-      if (!g) return;
-      g.x(node.x());
-      g.y(node.y());
-      g.rotation(node.rotation());
-      g.scaleX(node.scaleX());
-      g.scaleY(node.scaleY());
-    };
     return (
       <>
         <Group
@@ -410,6 +393,7 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
         {/* Interaction proxy — invisible, frame-shaped. Carries the element
             id so Transformer/selection lookups attach here. */}
         <Rect
+          ref={interactiveRef as React.RefObject<Konva.Rect>}
           key={element.id}
           id={element.id}
           x={element.x}
@@ -423,14 +407,8 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
           onClick={handleClick}
           onTap={handleTap}
           onDragStart={handleDragStart}
-          onDragMove={(e) => {
-            // Parent handler may snap-adjust the node position; sync the
-            // visual group AFTER so it lands on the snapped coordinates.
-            handleDragMove(e);
-            syncGroup(e.target);
-          }}
+          onDragMove={handleDragMove}
           onDragEnd={handleDragEnd}
-          onTransform={(e) => syncGroup(e.target)}
           onTransformEnd={handleTransformEnd}
           perfectDrawEnabled={false}
           hitFunc={rectHitFunc}
@@ -457,7 +435,12 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
   return (
     <>
       <KonvaImage
-        ref={imageRef}
+        // Two roles: the cache target, and the node the user drags — so the
+        // selection stroke follows THIS node.
+        ref={(node) => {
+          imageRef.current = node;
+          interactiveRef.current = node;
+        }}
         key={element.id}
         id={element.id}
         image={loadedImage}

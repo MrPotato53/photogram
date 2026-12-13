@@ -569,29 +569,66 @@ pub fn bulk_relink_media(
             continue;
         }
 
-        // Tier 3 (resaved): same filename + dimensions, size differs (compression).
-        let mut tier3: Vec<usize> = Vec::new();
+        // Tier 3: filename matches.
+        //
+        // Matching dimensions is PREFERRED but not required. Nothing in this
+        // app ever rewrites an original, so a mismatch means OUR RECORD is
+        // wrong, not that the file changed:
+        //   • import falls back to (1080, 1080) when get_image_dimensions
+        //     fails, permanently poisoning that entry's dimensions;
+        //   • entries imported before file_size existed store 0, which
+        //     disqualifies tiers 1 and 2 outright, leaving only this one;
+        //   • EXIF orientation swaps width/height, so a record written when
+        //     orientation resolved differently no longer agrees.
+        // In every one of those the file is sitting right there under the
+        // expected name. A unique filename match inside a folder the user
+        // deliberately chose is the strongest signal available, so accept it
+        // and re-read the real dimensions from the file — which also repairs
+        // whichever of the above corrupted the record.
+        let mut by_name_all: Vec<usize> = Vec::new();
+        let mut with_matching_dims: Vec<usize> = Vec::new();
         if let Some(name_idxs) = by_name.get(&target_name) {
             for &idx in name_idxs {
+                by_name_all.push(idx);
                 if let Some((w, h)) = get_dims(idx) {
                     if w == target_w && h == target_h {
-                        tier3.push(idx);
+                        with_matching_dims.push(idx);
                     }
                 }
             }
         }
-        if tier3.len() == 1 {
-            let idx = tier3[0];
+
+        // Prefer a dimension-confirmed match; fall back to filename alone.
+        let chosen = if with_matching_dims.len() == 1 {
+            Some(with_matching_dims[0])
+        } else if with_matching_dims.is_empty() && by_name_all.len() == 1 {
+            Some(by_name_all[0])
+        } else {
+            None
+        };
+
+        if let Some(idx) = chosen {
+            let (w, h) = get_dims(idx).unwrap_or((target_w, target_h));
             let new_path = candidates[idx].to_string_lossy().to_string();
             let size_delta = sizes[idx] as i64 - target_size as i64;
-            to_apply.push((media_id.clone(), new_path.clone(), sizes[idx], target_w, target_h));
+            // Take the file's ACTUAL dimensions: on a filename-only match they
+            // may differ from what the pool recorded, and keeping the stale
+            // pair would distort every element using this media.
+            to_apply.push((media_id.clone(), new_path.clone(), sizes[idx], w, h));
             results.push(RelinkResult::Resaved { media_id: media_id.clone(), new_path, size_delta });
             continue;
         }
-        if tier3.len() > 1 {
+
+        // Several same-named files: let the user disambiguate rather than guess.
+        let ambiguous: Vec<usize> = if with_matching_dims.len() > 1 {
+            with_matching_dims
+        } else {
+            by_name_all
+        };
+        if ambiguous.len() > 1 {
             results.push(RelinkResult::Ambiguous {
                 media_id: media_id.clone(),
-                candidate_paths: tier3.iter().map(|&i| candidates[i].to_string_lossy().to_string()).collect(),
+                candidate_paths: ambiguous.iter().map(|&i| candidates[i].to_string_lossy().to_string()).collect(),
             });
             continue;
         }

@@ -13,6 +13,7 @@ import type { MediaItem } from '../../../types';
 import { updateDragPreviewPosition } from '../DragPreview';
 import { preloadImage } from '../../../utils/imageCache';
 import { MEDIA_DROPZONE_ATTR, isPointerOverMediaPool } from '../../../utils/dropZones';
+import { preserveLiveThumbnails } from '../../../utils/projectMerge';
 
 // Zoom settings
 const MIN_ZOOM = 0.5;
@@ -148,6 +149,10 @@ interface ContextMenuProps {
   onShowInFinder: () => void;
   onRelink: () => void;
   onRelinkSelected: () => void;
+  // Same bulk relink, but pointing the picker at individual files instead of
+  // folders. A native dialog can offer one or the other, never both, so the
+  // two modes have to be separate entries.
+  onRelinkSelectedFromFiles: () => void;
   onPreview: () => void;
   onDelete: () => void;
 }
@@ -161,6 +166,7 @@ function MediaContextMenu({
   onShowInFinder,
   onRelink,
   onRelinkSelected,
+  onRelinkSelectedFromFiles,
   onPreview,
   onDelete,
 }: ContextMenuProps) {
@@ -203,7 +209,15 @@ function MediaContextMenu({
           onClick={onRelinkSelected}
           className="w-full px-3 py-1.5 text-left text-sm text-theme-text hover:bg-theme-bg-tertiary transition-colors"
         >
-          {`Relink ${selectedMissingCount} selected…`}
+          {`Relink ${selectedMissingCount} selected — choose folder…`}
+        </button>
+      )}
+      {isMissing && selectedMissingCount > 1 && (
+        <button
+          onClick={onRelinkSelectedFromFiles}
+          className="w-full px-3 py-1.5 text-left text-sm text-theme-text hover:bg-theme-bg-tertiary transition-colors"
+        >
+          {`Relink ${selectedMissingCount} selected — choose files…`}
         </button>
       )}
       {isMissing && selectedMissingCount <= 1 && (
@@ -232,6 +246,7 @@ interface EmptyAreaContextMenuProps {
   missingCount: number;
   onClose: () => void;
   onRelinkAll: () => void;
+  onRelinkAllFromFiles: () => void;
 }
 
 function EmptyAreaContextMenu({
@@ -240,6 +255,7 @@ function EmptyAreaContextMenu({
   missingCount,
   onClose,
   onRelinkAll,
+  onRelinkAllFromFiles,
 }: EmptyAreaContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -263,7 +279,13 @@ function EmptyAreaContextMenu({
         onClick={onRelinkAll}
         className="w-full px-3 py-1.5 text-left text-sm text-theme-text hover:bg-theme-bg-tertiary transition-colors"
       >
-        {`Relink ${missingCount} missing item${missingCount === 1 ? '' : 's'}…`}
+        {`Relink ${missingCount} missing item${missingCount === 1 ? '' : 's'} — choose folder…`}
+      </button>
+      <button
+        onClick={onRelinkAllFromFiles}
+        className="w-full px-3 py-1.5 text-left text-sm text-theme-text hover:bg-theme-bg-tertiary transition-colors"
+      >
+        {`Relink ${missingCount} missing item${missingCount === 1 ? '' : 's'} — choose files…`}
       </button>
     </div>
   );
@@ -666,7 +688,10 @@ export function MediaPoolPanel() {
     if (!project) return;
     try {
       const updatedProject = await relinkMedia(project.id, mediaId, newPath);
-      setProject(updatedProject);
+      // Relink returns before its background thumbnail regeneration finishes,
+      // so the response carries a null path. Applying it verbatim would erase
+      // a `thumbnails-ready` update that had already landed.
+      setProject(preserveLiveThumbnails(updatedProject, useProjectStore.getState().project));
       setMissingMediaIds((prev) => {
         const next = new Set(prev);
         next.delete(mediaId);
@@ -687,7 +712,9 @@ export function MediaPoolPanel() {
       if (!project || mediaIds.length === 0 || scanPaths.length === 0) return;
       try {
         const response = await bulkRelinkMedia(project.id, mediaIds, scanPaths, 3);
-        setProject(response.project);
+        // Same race as the single relink — keep any thumbnail path that has
+        // already been announced.
+        setProject(preserveLiveThumbnails(response.project, useProjectStore.getState().project));
         // Clear missing flag for everything that got relinked.
         const resolvedIds = new Set(
           response.results
@@ -719,22 +746,40 @@ export function MediaPoolPanel() {
   // Open the directory/file picker for a bulk relink of every currently-missing
   // item, OR a caller-provided subset (e.g. multi-selected missing tiles).
   const startBulkRelink = useCallback(
-    async (mediaIds?: string[]) => {
+    async (mediaIds?: string[], pick: 'folder' | 'files' = 'folder') => {
       const ids =
         mediaIds && mediaIds.length > 0 ? mediaIds : Array.from(missingMediaIds);
       if (ids.length === 0) return;
 
       try {
-        const selected = await open({
-          multiple: true,
-          directory: true,
-          title: `Choose folder(s) to search for ${ids.length} missing item${ids.length === 1 ? '' : 's'}`,
-        });
+        // A native picker can offer files OR directories, never both, so the
+        // choice is made before the dialog opens. The backend treats either as
+        // a scan root — a file path is simply a one-entry scan — so picking
+        // files directly needs no separate command.
+        const selected = await open(
+          pick === 'files'
+            ? {
+                multiple: true,
+                directory: false,
+                title: `Choose the file${ids.length === 1 ? '' : 's'} for ${ids.length} missing item${ids.length === 1 ? '' : 's'}`,
+                filters: [
+                  {
+                    name: 'Images',
+                    extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'tiff', 'tif'],
+                  },
+                ],
+              }
+            : {
+                multiple: true,
+                directory: true,
+                title: `Choose folder(s) to search for ${ids.length} missing item${ids.length === 1 ? '' : 's'}`,
+              }
+        );
         if (!selected) return;
         const paths = Array.isArray(selected) ? selected : [selected];
         await runBulkRelink(ids, paths);
       } catch (error) {
-        console.error('Failed to open folder dialog:', error);
+        console.error('Failed to open relink dialog:', error);
       }
     },
     [missingMediaIds, runBulkRelink]
@@ -778,14 +823,22 @@ export function MediaPoolPanel() {
     }
   }, [contextMenu, project, applySingleRelink]);
 
-  // "Relink N selected…" — folder picker, bulk relink only the selected
-  // items that are currently flagged missing.
-  const handleRelinkSelected = useCallback(async () => {
-    setContextMenu((prev) => ({ ...prev, isOpen: false }));
-    const ids = selectedMediaIds.filter((id) => missingMediaIds.has(id));
-    if (ids.length === 0) return;
-    await startBulkRelink(ids);
-  }, [selectedMediaIds, missingMediaIds, startBulkRelink]);
+  // "Relink N selected…" — bulk relink only the selected items that are
+  // currently flagged missing. `pick` chooses which native dialog opens.
+  const relinkSelected = useCallback(
+    async (pick: 'folder' | 'files') => {
+      setContextMenu((prev) => ({ ...prev, isOpen: false }));
+      const ids = selectedMediaIds.filter((id) => missingMediaIds.has(id));
+      if (ids.length === 0) return;
+      await startBulkRelink(ids, pick);
+    },
+    [selectedMediaIds, missingMediaIds, startBulkRelink]
+  );
+  const handleRelinkSelected = useCallback(() => void relinkSelected('folder'), [relinkSelected]);
+  const handleRelinkSelectedFromFiles = useCallback(
+    () => void relinkSelected('files'),
+    [relinkSelected]
+  );
 
   const handleContextMenuPreview = useCallback(async () => {
     if (!contextMenu.media) {
@@ -1064,6 +1117,7 @@ export function MediaPoolPanel() {
           onShowInFinder={handleShowInFinder}
           onRelink={handleRelink}
           onRelinkSelected={handleRelinkSelected}
+          onRelinkSelectedFromFiles={handleRelinkSelectedFromFiles}
           onPreview={handleContextMenuPreview}
           onDelete={handleContextMenuDelete}
         />
@@ -1078,7 +1132,11 @@ export function MediaPoolPanel() {
           onClose={() => setEmptyContextMenu({ ...emptyContextMenu, isOpen: false })}
           onRelinkAll={() => {
             setEmptyContextMenu({ ...emptyContextMenu, isOpen: false });
-            void startBulkRelink();
+            void startBulkRelink(undefined, 'folder');
+          }}
+          onRelinkAllFromFiles={() => {
+            setEmptyContextMenu({ ...emptyContextMenu, isOpen: false });
+            void startBulkRelink(undefined, 'files');
           }}
         />
       )}

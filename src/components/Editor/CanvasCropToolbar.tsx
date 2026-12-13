@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef } from 'react';
+import { useGestureStore } from '../../stores/gestureStore';
 import { CONTENT_ROTATION_MAX, clampContentRotation } from '../../utils/contentRotation';
 
 interface CanvasCropToolbarProps {
@@ -35,84 +36,88 @@ export function CanvasCropToolbar({
   onCancel,
   onApply,
 }: CanvasCropToolbarProps) {
-  // Shift = fine-tune mode for the Straighten slider: thumb movement is
-  // damped and the step shrinks so precise sub-degree adjustments are easy.
-  // State (not ref) because the slider's `step` attr must re-render.
-  const [shiftHeld, setShiftHeld] = useState(false);
-  useEffect(() => {
-    const down = (e: KeyboardEvent) => {
-      if (e.key === 'Shift') setShiftHeld(true);
-    };
-    const up = (e: KeyboardEvent) => {
-      if (e.key === 'Shift') setShiftHeld(false);
-    };
-    // Shift can be released outside the window (e.g. while over a native
-    // dialog); blur resets so the mode never sticks.
-    const blur = () => setShiftHeld(false);
-    window.addEventListener('keydown', down);
-    window.addEventListener('keyup', up);
-    window.addEventListener('blur', blur);
-    return () => {
-      window.removeEventListener('keydown', down);
-      window.removeEventListener('keyup', up);
-      window.removeEventListener('blur', blur);
-    };
-  }, []);
-
-  // Manual pointer-drag for the Straighten slider. preventDefault on
-  // pointerdown/mousedown suppresses the native range drag (and the compat
-  // click/dblclick events), so double-click-to-reset is detected manually
-  // via pointerdown timestamps.
+  // Straighten wheel: a ruler seen edge-on, as if looking down at the top of
+  // a wheel lying flat. Drag it left or right and it keeps going — the value
+  // wraps at ±180° instead of pinning, which a slider could never do.
+  // Shift damps the drag for sub-degree work, read per event so it can be
+  // pressed or released mid-drag.
+  const WHEEL_GESTURE_ID = 'straighten-wheel';
+  const PX_PER_DEGREE = 2;
+  const FINE_SENSITIVITY = 0.1;
   const lastPointerDownAtRef = useRef(0);
-  const handleSliderPointerDown = (e: React.PointerEvent<HTMLInputElement>) => {
+
+  const handleWheelPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     const now = performance.now();
     if (now - lastPointerDownAtRef.current < 300) {
-      // Double-click → reset to 0
+      // Double-click → reset to 0, same convention as the canvas dial.
       lastPointerDownAtRef.current = 0;
       onContentRotationChange(0);
       return;
     }
     lastPointerDownAtRef.current = now;
 
-    const rect = e.currentTarget.getBoundingClientRect();
-    const range = 2 * CONTENT_ROTATION_MAX;
-    // Plain click jumps to the pointer position (native slider behavior);
-    // Shift-click starts fine-tuning from the CURRENT value with no jump.
-    let value = e.shiftKey
-      ? contentRotation
-      : clampContentRotation(((e.clientX - rect.left) / rect.width) * range - CONTENT_ROTATION_MAX);
-    onContentRotationChange(Math.round(value * 100) / 100);
-
+    let value = contentRotation;
+    const startValue = contentRotation;
     let lastX = e.clientX;
+    document.body.style.cursor = 'ew-resize';
+
+    // Same coalescing as the canvas dial: integrate every event, publish once
+    // per frame. Pointer devices out-run the display several times over.
+    let frame = 0;
+    const publish = () => {
+      frame = 0;
+      onContentRotationChange(Math.round(value * 10) / 10);
+    };
+
     const move = (ev: PointerEvent) => {
-      // Shift state read PER EVENT so fine mode can engage mid-drag.
-      const sensitivity = ev.shiftKey ? 0.1 : 1;
-      // Pin (not wrap) at the range ends: a linear slider jumping from
-      // +180 to -180 mid-drag reads as a glitch. The circular dial is the
-      // control that wraps.
-      value = Math.max(
-        -CONTENT_ROTATION_MAX,
-        Math.min(
-          CONTENT_ROTATION_MAX,
-          value + ((ev.clientX - lastX) / rect.width) * range * sensitivity
-        )
+      const sensitivity = ev.shiftKey ? FINE_SENSITIVITY : 1;
+      // The wheel travels WITH the pointer: drag right and the angle advances
+      // while the ticks slide right alongside it.
+      value = clampContentRotation(
+        value + ((ev.clientX - lastX) / PX_PER_DEGREE) * sensitivity
       );
       lastX = ev.clientX;
-      onContentRotationChange(Math.round(value * 100) / 100);
+      if (!frame) frame = requestAnimationFrame(publish);
     };
-    const up = () => {
+    const teardown = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      document.body.style.cursor = '';
+    };
+    const up = () => {
+      teardown();
+      useGestureStore.getState().endGesture(WHEEL_GESTURE_ID);
+      onContentRotationChange(Math.round(value * 10) / 10);
+    };
+    // Undo mid-drag abandons the turn and restores the angle it began at.
+    const abort = () => {
+      teardown();
+      onContentRotationChange(startValue);
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    useGestureStore.getState().beginGesture({ id: WHEEL_GESTURE_ID, cancel: abort });
   };
+
+  // Ticks are repeating gradients offset by the angle, so the strip scrolls
+  // forever without a DOM node per tick.
+  const tickOffset = contentRotation * PX_PER_DEGREE;
 
   if (!croppingFullBounds) return null;
 
   return (
-    <div className="absolute top-12 left-1/2 -translate-x-1/2 flex items-center gap-1 px-2 py-1 bg-gray-900/90 backdrop-blur-sm rounded-lg shadow-lg z-10">
+    // z-50 clears the Konva Stage, which is lifted to zIndex 40 during crop
+    // so the rotation dial paints above the slide tabs. At the toolbar's old
+    // z-10 the Stage covered it and swallowed every click on these buttons —
+    // the canvas overhangs this strip because of its stageOverflow padding.
+    <div className="absolute top-12 left-1/2 -translate-x-1/2 flex items-center gap-1 px-2 py-1 bg-gray-900/90 backdrop-blur-sm rounded-lg shadow-lg z-50">
       <span className="text-xs text-gray-400 mr-1">Ratio:</span>
       {[
         { label: 'Free', ratio: null },
@@ -167,31 +172,56 @@ export function CanvasCropToolbar({
       )}
       <div className="w-px h-3 bg-gray-600 mx-1" />
       {/* Straighten — rotates the image content inside the (stationary)
-          crop frame, Lightroom-style. Double-click the slider to reset. */}
+          crop frame. The wheel has no ends: drag as far as you like in
+          either direction and the angle wraps. */}
       <span className="text-xs text-gray-400">Straighten:</span>
-      <input
-        type="range"
-        min={-CONTENT_ROTATION_MAX}
-        max={CONTENT_ROTATION_MAX}
-        step={shiftHeld ? 0.1 : 0.5}
-        value={contentRotation}
-        // Keyboard arrows still drive the native input (finer step while
-        // Shift is held via the step attr above).
-        onChange={(e) => {
-          const raw = parseFloat(e.target.value);
-          if (Number.isNaN(raw)) return;
-          onContentRotationChange(clampContentRotation(raw));
+      <div
+        role="slider"
+        aria-label="Straighten"
+        aria-valuenow={contentRotation}
+        aria-valuemin={-CONTENT_ROTATION_MAX}
+        aria-valuemax={CONTENT_ROTATION_MAX}
+        tabIndex={0}
+        onPointerDown={handleWheelPointerDown}
+        onKeyDown={(e) => {
+          // Arrow keys nudge; Shift gives the same fine step as the drag.
+          const step = e.shiftKey ? FINE_SENSITIVITY : 1;
+          if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            onContentRotationChange(clampContentRotation(contentRotation + step));
+          } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+            e.preventDefault();
+            onContentRotationChange(clampContentRotation(contentRotation - step));
+          }
         }}
-        // Pointer drags are handled manually with INCREMENTAL deltas.
-        // A value-remapping approach can't slow the drag: range inputs
-        // emit absolute pointer positions across ~100 events per drag,
-        // so any per-event damping just converges to the pointer anyway.
-        // Incremental deltas also let Shift be pressed/released mid-drag.
-        onPointerDown={handleSliderPointerDown}
-        onMouseDown={(e) => e.preventDefault()}
-        className="w-24 accent-blue-500 cursor-pointer"
-        title="Rotate image inside the frame (Shift = fine-tune, double-click to reset)"
-      />
+        className="group relative w-20 h-4 cursor-ew-resize overflow-hidden select-none focus:outline-none"
+        title="Drag to rotate the image inside the frame — Shift = fine, double-click to reset"
+      >
+        {/* Tick ruler. Minor ticks every 5°, major every 45°; both shift by
+            the current angle so the strip appears to roll under the marker.
+            Kept faint — this sits among text labels and small buttons, so it
+            should read as texture until you interact with it. */}
+        <div
+          className="absolute inset-0 opacity-85 transition-opacity group-hover:opacity-100"
+          style={{
+            backgroundImage:
+              'repeating-linear-gradient(90deg, rgba(255,255,255,0.45) 0 1px, transparent 1px 10px),' +
+              'repeating-linear-gradient(90deg, rgba(255,255,255,0.85) 0 1px, transparent 1px 90px)',
+            backgroundPosition: `${tickOffset}px 0, ${tickOffset}px 0`,
+          }}
+        />
+        {/* Curvature: fading the edges sells the "top of a wheel" read, and
+            hides ticks entering and leaving the strip. */}
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            background:
+              'linear-gradient(90deg, rgba(17,24,39,1) 0%, rgba(17,24,39,0) 30%, rgba(17,24,39,0) 70%, rgba(17,24,39,1) 100%)',
+          }}
+        />
+        {/* Fixed centre marker — the angle it points at is the current one. */}
+        <div className="absolute left-1/2 top-0 bottom-0 w-px -translate-x-1/2 bg-blue-500/70 pointer-events-none" />
+      </div>
       <input
         type="number"
         min={-CONTENT_ROTATION_MAX}

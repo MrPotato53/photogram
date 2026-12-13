@@ -8,6 +8,7 @@ import type {
   DeletedAssetInfo,
 } from '../types/history';
 import { updateProject } from '../services/tauri';
+import { preserveLiveThumbnails } from '../utils/projectMerge';
 import {
   softDeleteAsset,
   restoreAsset,
@@ -137,20 +138,15 @@ function createSnapshot(project: Project): HistorySnapshot {
  * by reference and must never be mutated).
  */
 function applySnapshot(project: Project, snapshot: HistorySnapshot): Project {
-  const liveThumbs = new Map(project.mediaPool.map((m) => [m.id, m.thumbnailPath]));
-  const mediaPool = snapshot.mediaPool.map((m) => {
-    if (!m.thumbnailPath) {
-      const live = liveThumbs.get(m.id);
-      if (live) return { ...m, thumbnailPath: live };
-    }
-    return m;
-  });
-  return {
-    ...project,
-    elements: snapshot.elements,
-    slides: snapshot.slides,
-    mediaPool,
-  };
+  return preserveLiveThumbnails(
+    {
+      ...project,
+      elements: snapshot.elements,
+      slides: snapshot.slides,
+      mediaPool: snapshot.mediaPool,
+    },
+    project
+  );
 }
 
 export const useHistoryStore = create<HistoryState>((set, get) => ({

@@ -47,3 +47,4 @@ export function CropOverlayGrid({ cropRect }: CropOverlayGridProps) {
   );
 }
 
+

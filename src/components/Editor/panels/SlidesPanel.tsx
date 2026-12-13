@@ -10,6 +10,7 @@ import { useTemplatesStore } from '../../../stores/templatesStore';
 import { ContextMenu, ContextMenuItem } from '../../common/ContextMenu';
 
 import { planPhotoDraw } from '../../../utils/konvaPhotoProps';
+import { getCachedImage, preloadImage } from '../../../utils/imageCache';
 import { DESIGN_HEIGHT, getDesignSize } from '../../../utils/designConstants';
 const THUMBNAIL_HEIGHT = 80;
 const MAX_SLIDES = 20;
@@ -82,47 +83,59 @@ function SlidePreview({
       const newLoadedImages = new Map<string, HTMLImageElement>();
       let hasChanges = false;
 
-      for (const element of slideElements) {
-        if (element.type === 'photo' && element.mediaId) {
-          let imagePath: string | null = null;
+      const entries = slideElements
+        .filter((element) => element.type === 'photo' && element.mediaId)
+        .map((element) => {
+          const media = project?.mediaPool.find((m) => m.id === element.mediaId);
+          // THUMBNAIL FIRST. These tiles are ~80px tall, but `assetPath` is
+          // the element's full-resolution embedded copy — decoding those was
+          // the whole reason opening this panel took seconds. The pool
+          // thumbnail is generated from the same media, so it is the correct
+          // image, just at a sane size. Fall back only when there isn't one
+          // yet (import still running) or the element predates the pool entry.
+          const imagePath =
+            media?.thumbnailPath || element.assetPath || media?.filePath || null;
+          // Cache key includes mediaId/assetPath so a replace (same element id,
+          // new media) busts the prior loaded image instead of reusing the old one.
+          const cacheKey = `${element.id}:${element.mediaId}:${element.assetPath || ''}`;
+          return { cacheKey, imagePath };
+        })
+        .filter((entry): entry is { cacheKey: string; imagePath: string } => !!entry.imagePath);
 
-          if (element.assetPath) {
-            imagePath = element.assetPath;
-          } else {
-            const media = project?.mediaPool.find((m) => m.id === element.mediaId);
-            if (media) {
-              imagePath = media.thumbnailPath || media.filePath;
-            }
-          }
-
-          if (imagePath) {
-            // Cache key includes mediaId/assetPath so a replace (same element id,
-            // new media) busts the prior loaded image instead of reusing the old one.
-            const cacheKey = `${element.id}:${element.mediaId}:${element.assetPath || ''}`;
-            const existingImage = loadedImages.get(cacheKey);
-            if (existingImage && existingImage.complete && existingImage.naturalWidth > 0) {
-              newLoadedImages.set(cacheKey, existingImage);
-            } else {
-              hasChanges = true;
-              const img = new window.Image();
-              img.crossOrigin = 'anonymous';
-              img.src = convertFileSrc(imagePath);
-              await new Promise<void>((resolve) => {
-                img.onload = () => resolve();
-                img.onerror = () => resolve();
-              });
-              if (img.complete && img.naturalWidth > 0) {
-                newLoadedImages.set(cacheKey, img);
-              }
-            }
-          }
+      // Pass 1 — synchronous. Anything already decoded paints on THIS frame,
+      // so opening the panel shows content immediately instead of waiting on
+      // a promise for images that are sitting in the cache already.
+      for (const { cacheKey, imagePath } of entries) {
+        const existing = loadedImages.get(cacheKey);
+        const ready =
+          existing && existing.complete && existing.naturalWidth > 0
+            ? existing
+            : getCachedImage(convertFileSrc(imagePath));
+        if (ready) {
+          newLoadedImages.set(cacheKey, ready);
+          if (!existing) hasChanges = true;
         }
       }
-
-      // Only update state if there are actual changes
       if (hasChanges || newLoadedImages.size !== loadedImages.size) {
-        setLoadedImages(newLoadedImages);
+        setLoadedImages(new Map(newLoadedImages));
       }
+
+      // Pass 2 — publish each remaining image AS IT LANDS rather than waiting
+      // for the slowest one. A single batched update at the end is what made
+      // the panel look frozen until everything was ready.
+      await Promise.all(
+        entries
+          .filter(({ cacheKey }) => !newLoadedImages.has(cacheKey))
+          .map(async ({ cacheKey, imagePath }) => {
+            const img = await preloadImage(convertFileSrc(imagePath));
+            if (!img || !img.complete || img.naturalWidth === 0) return;
+            setLoadedImages((prev) => {
+              const next = new Map(prev);
+              next.set(cacheKey, img);
+              return next;
+            });
+          })
+      );
     };
 
     loadImages();

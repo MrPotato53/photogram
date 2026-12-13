@@ -15,11 +15,13 @@ export function LayersPanel() {
   // Global elements across all slides
   const elements = project?.elements || [];
 
-  // Sort ascending by zIndex so the bottom of the list is the frontmost
-  // layer. Drag/commit handlers reverse the visual order before calling
-  // reorderElements[Local], whose contract is "first id gets highest zIndex".
+  // Descending by zIndex: the top row is the frontmost layer, matching how
+  // every other layer list works and how the stack reads on canvas. This is
+  // also reorderElements[Local]'s own contract ("first id gets the highest
+  // zIndex"), so the displayed order can be handed over as-is — the
+  // reversals the ascending order used to need are gone.
   const sortedElements = useMemo(
-    () => [...elements].sort((a, b) => a.zIndex - b.zIndex),
+    () => [...elements].sort((a, b) => b.zIndex - a.zIndex),
     [elements]
   );
 
@@ -137,9 +139,9 @@ export function LayersPanel() {
           const candidate = computeNewOrder(newDragOverId, newDropPosition);
           if (candidate && !ordersEqual(candidate, lastAppliedOrder)) {
             lastAppliedOrder = candidate;
-            // Visual order is now ascending (top of list = lowest zIndex),
-            // but reorderElementsLocal expects first id = highest zIndex.
-            reorderElementsLocal([...candidate].reverse());
+            // Visual order is already "first id = highest zIndex", which is
+            // exactly what reorderElementsLocal expects — no reversal.
+            reorderElementsLocal(candidate);
           }
         }
       };
@@ -150,10 +152,8 @@ export function LayersPanel() {
 
         // Commit the final order via the persisting path (writes to backend,
         // pushes a single history entry) — only if anything actually changed.
-        // Same reversal as the local path: reorderElements' contract is
-        // "first id = highest zIndex" but our visual order is ascending.
         if (!ordersEqual(lastAppliedOrder, initialOrder)) {
-          reorderElements([...lastAppliedOrder].reverse());
+          reorderElements(lastAppliedOrder);
         }
 
         setDraggedId(null);

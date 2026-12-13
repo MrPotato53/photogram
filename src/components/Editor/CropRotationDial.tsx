@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Circle, Group, Line, Path, Rect, Text } from 'react-konva';
 import type Konva from 'konva';
 import { clampContentRotation, snapContentRotation } from '../../utils/contentRotation';
+import { useGestureStore } from '../../stores/gestureStore';
 
 interface CropRotationDialProps {
   // Crop rect in ABSOLUTE design coordinates
@@ -22,6 +23,7 @@ interface CropRotationDialProps {
   onRotateEnd?: (finalDeg: number) => void;
 }
 
+const GESTURE_ID = 'crop-rotation-dial';
 const PILL_W = 78;
 const PILL_H = 24;
 // Feather "rotate-cw" icon path (24×24 viewbox)
@@ -103,6 +105,9 @@ export function CropRotationDial({
     document.body.style.cursor = 'grabbing';
     onRotateStart?.();
 
+    // Angle to fall back to if the gesture is abandoned (undo mid-drag).
+    const startRotation = rotationRef.current;
+
     // Pointer events fire far faster than the display refreshes — high-rate
     // trackpads and mice deliver several hundred per second. Each one used to
     // drive a full React commit AND the crop re-fit, so the work queued up
@@ -134,27 +139,43 @@ export function CropRotationDial({
       pending = displayed;
       if (!frame) frame = requestAnimationFrame(publish);
     };
-    const finish = () => {
+    // Tear down listeners and visual drag state without committing anything.
+    const teardown = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', finish);
-      // Cancel any frame still queued and emit the exact final angle, so the
-      // committed value is never one frame stale.
       if (frame) {
         cancelAnimationFrame(frame);
         frame = 0;
       }
-      const final = Math.round(displayed * 10) / 10;
-      onRotationChange(final);
       document.body.style.cursor = '';
       cleanupRef.current = null;
       setIsRotating(false);
+    };
+
+    const finish = () => {
+      teardown();
+      useGestureStore.getState().endGesture(GESTURE_ID);
+      // Emit the exact final angle so the committed value is never a frame stale.
+      const final = Math.round(displayed * 10) / 10;
+      onRotationChange(final);
       onRotateEnd?.(final);
     };
+
+    // Undo during the drag abandons it: snap back to the starting angle and
+    // end the gesture, so the pointer has to be released and pressed again
+    // before rotation resumes.
+    const abort = () => {
+      teardown();
+      onRotationChange(startRotation);
+      onRotateEnd?.(startRotation);
+    };
+
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', finish);
     window.addEventListener('pointercancel', finish);
     cleanupRef.current = finish;
+    useGestureStore.getState().beginGesture({ id: GESTURE_ID, cancel: abort });
   };
 
   // Tick marks every 5°, longer/brighter every 45°. Rendered in a group

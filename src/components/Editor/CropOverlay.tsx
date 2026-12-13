@@ -35,9 +35,13 @@ interface CropOverlayProps {
     newHeight: number;
   }) => void;
   onCancel: () => void;
-  // Whether shift is pressed (disables crop rect dragging for Shift+pan mode)
-  shiftPressed: boolean;
-  // Callback for shift+pan element dragging
+  // Option/Alt held: arms panning the image under the crop box (and disables
+  // dragging the box itself, since the gesture now moves the picture). Shares
+  // its modifier with option+scroll scaling — both move/resize the image
+  // rather than the frame. Shift is deliberately NOT used: the rotation dial
+  // reserves it for fine-tune, and an armed pan layer covers the dial.
+  panModifierPressed: boolean;
+  // Callback for option+pan element dragging
   onElementDrag: (x: number, y: number) => void;
   // Callback for in-crop scaling (Option+scroll) — updates element crop values locally
   onElementScale: (props: { cropX: number; cropY: number; cropWidth: number; cropHeight: number }) => void;
@@ -72,7 +76,7 @@ export function CropOverlay({
   aspectRatio,
   onCropConfirm,
   onCancel,
-  shiftPressed,
+  panModifierPressed,
   onElementDrag,
   onElementScale,
   snapEnabled,
@@ -97,8 +101,8 @@ export function CropOverlay({
   // Track shift key for proportional resizing
   const isShiftPressed = useRef(false);
 
-  // Shift+pan drag state - track starting positions to avoid feedback loops
-  const [shiftPanStart, setShiftPanStart] = useState<{
+  // option+pan drag state - track starting positions to avoid feedback loops
+  const [panStart, setPanStart] = useState<{
     rectX: number;
     rectY: number;
     elementX: number;
@@ -525,19 +529,19 @@ export function CropOverlay({
     useCropStore.getState().pushCropHistory(makeCropHistoryEntry());
   };
 
-  // Track element position for Shift+pan mode
-  // When element is dragged (either by our shift+pan handler or externally), adjust cropRect to compensate
+  // Track element position for option+pan mode
+  // When element is dragged (either by our option+pan handler or externally), adjust cropRect to compensate
   const elementPositionRef = useRef({ x: element.x, y: element.y });
 
-  // Ref to store shift+pan start data synchronously (state updates are async and cause dragBoundFunc issues)
-  const shiftPanStartRef = useRef<typeof shiftPanStart>(null);
+  // Ref to store option+pan start data synchronously (state updates are async and cause dragBoundFunc issues)
+  const panStartRef = useRef<typeof panStart>(null);
 
   // Watch for element position changes and adjust cropRect to keep it visually stationary
-  // Skip during active shift+pan drag - we handle that in onDragEnd
+  // Skip during active option+pan drag - we handle that in onDragEnd
   useEffect(() => {
-    // Skip adjustment during shift+pan drag - we'll finalize in onDragEnd
-    if (shiftPanStart) {
-      // Update ref to current position so we don't accumulate deltas after shift+pan ends
+    // Skip adjustment during option+pan drag - we'll finalize in onDragEnd
+    if (panStart) {
+      // Update ref to current position so we don't accumulate deltas after option+pan ends
       elementPositionRef.current = { x: element.x, y: element.y };
       return;
     }
@@ -562,12 +566,12 @@ export function CropOverlay({
     }
     // Always update the ref to track current position
     elementPositionRef.current = { x: element.x, y: element.y };
-  }, [element.x, element.y, fullBounds.width, fullBounds.height, shiftPanStart]);
+  }, [element.x, element.y, fullBounds.width, fullBounds.height, panStart]);
 
 
   // Handle crop rect drag (move the whole selection)
   const handleCropRectDrag = (e: Konva.KonvaEventObject<DragEvent>) => {
-    if (shiftPressed) {
+    if (panModifierPressed) {
       const node = e.target;
       node.x(cropRect.x);
       node.y(cropRect.y);
@@ -599,7 +603,7 @@ export function CropOverlay({
 
   // Restore element position on undo/redo signal. useCropRect already
   // handles the rect side of the restore; this effect applies the element
-  // position portion so undo reverts shift+pan moves too.
+  // position portion so undo reverts option+pan moves too.
   // (Declared here, used by both the restore effect and the rotation
   // watcher below it.)
   const rotationRestoreInProgressRef = useRef(false);
@@ -997,13 +1001,13 @@ export function CropOverlay({
     if (newRect.x !== rect.x || newRect.y !== rect.y) setCropRect(newRect);
   }, [contentRotation, onElementScale, setCropRect, appliedScaleFor]);
 
-  // During shift+pan, calculate crop rect position relative to current full bounds
+  // During option+pan, calculate crop rect position relative to current full bounds
   // The crop rect stays stationary in canvas coordinates, but full bounds moves
   const getCropRectForOverlay = () => {
-    if (shiftPanStart) {
+    if (panStart) {
       // Stationary crop rect position in canvas coordinates
-      const stationaryCropX = shiftPanStart.cropCanvasX;
-      const stationaryCropY = shiftPanStart.cropCanvasY;
+      const stationaryCropX = panStart.cropCanvasX;
+      const stationaryCropY = panStart.cropCanvasY;
       
       // Current full bounds position in canvas coordinates
       const currentFullBoundsX = fullBoundsX;
@@ -1016,8 +1020,8 @@ export function CropOverlay({
       return {
         x: relativeCropX,
         y: relativeCropY,
-        width: shiftPanStart.cropRect.width,
-        height: shiftPanStart.cropRect.height,
+        width: panStart.cropRect.width,
+        height: panStart.cropRect.height,
       };
     }
     return cropRect;
@@ -1188,10 +1192,10 @@ export function CropOverlay({
         rotatedShadow={rotatedShadow}
       />
 
-    {/* Crop interface Group - only shown when NOT in shift+pan */}
-    {!shiftPanStart && (
+    {/* Crop interface Group - only shown when NOT in option+pan */}
+    {!panStart && (
       <Group x={fullBoundsX} y={fullBoundsY}>
-        {/* Crop rectangle border and handles - hide during shift+pan (stationary overlay shows instead) */}
+        {/* Crop rectangle border and handles - hide during option+pan (stationary overlay shows instead) */}
         <Rect
           x={cropRect.x}
           y={cropRect.y}
@@ -1200,7 +1204,7 @@ export function CropOverlay({
           stroke="#ffffff"
           strokeWidth={2}
           dash={[5, 5]}
-          draggable={!shiftPressed}
+          draggable={!panModifierPressed}
           onDragMove={handleCropRectDrag}
           onDragEnd={handleCropRectDragEnd}
         />
@@ -1235,8 +1239,8 @@ export function CropOverlay({
 
     {/* Rotation dial — angle pill above the frame; drag orbits the cursor
         around the crop center to rotate the content, with a tick ring
-        appearing during the drag. Hidden while shift+pan is active. */}
-    {!shiftPanStart && (
+        appearing during the drag. Hidden while option+pan is active. */}
+    {!panStart && (
       <CropRotationDial
         cropRect={{
           x: fullBoundsX + cropRect.x,
@@ -1280,11 +1284,11 @@ export function CropOverlay({
       />
     )}
 
-    {/* Shift+pan drag layer - OUTSIDE the Group to avoid position feedback loops */}
-    {shiftPressed && (
+    {/* option+pan drag layer - OUTSIDE the Group to avoid position feedback loops */}
+    {panModifierPressed && (
       <Rect
-        x={shiftPanStart?.rectX ?? (element.x - existingCropX * fullBounds.width)}
-        y={shiftPanStart?.rectY ?? (element.y - existingCropY * fullBounds.height)}
+        x={panStart?.rectX ?? (element.x - existingCropX * fullBounds.width)}
+        y={panStart?.rectY ?? (element.y - existingCropY * fullBounds.height)}
         width={fullBounds.width}
         height={fullBounds.height}
         fill="transparent"
@@ -1314,15 +1318,15 @@ export function CropOverlay({
           };
 
           // Set ref SYNCHRONOUSLY so dragBoundFunc has immediate access
-          shiftPanStartRef.current = startData;
+          panStartRef.current = startData;
           // Also set state for React re-renders (async, but needed for UI)
-          setShiftPanStart(startData);
+          setPanStart(startData);
         }}
         dragBoundFunc={(pos) => {
           // CRITICAL: dragBoundFunc receives and returns SCREEN coordinates (stage space)
           // But our design values (startX, cropRect, fullBounds) are in DESIGN coordinates
           // We must convert everything to screen coords, do the math, then return screen coords
-          const start = shiftPanStartRef.current;
+          const start = panStartRef.current;
           if (!start) return pos;
 
           const scale = start.layerScale;
@@ -1374,7 +1378,7 @@ export function CropOverlay({
           };
         }}
         onDragMove={(e) => {
-          const start = shiftPanStartRef.current;
+          const start = panStartRef.current;
           if (!start) return;
 
           const node = e.target;
@@ -1385,7 +1389,7 @@ export function CropOverlay({
           onElementDrag(start.elementX + deltaX, start.elementY + deltaY);
         }}
         onDragEnd={(e) => {
-          const start = shiftPanStartRef.current;
+          const start = panStartRef.current;
           if (start) {
             const node = e.target;
             const deltaX = node.x() - start.rectX;
@@ -1409,35 +1413,35 @@ export function CropOverlay({
 
             elementPositionRef.current = { x: element.x, y: element.y };
 
-            // Commit shift+pan as a crop history entry so undo reverts both
+            // Commit option+pan as a crop history entry so undo reverts both
             // the rect position and the element position together.
             useCropStore.getState().pushCropHistory(makeCropHistoryEntry(finalCropRect));
           }
-          shiftPanStartRef.current = null;
-          setShiftPanStart(null);
+          panStartRef.current = null;
+          setPanStart(null);
         }}
       />
     )}
 
-    {/* Stationary crop overlay during shift+pan drag - rendered at fixed canvas position */}
-    {shiftPanStart && (
-      <Group x={shiftPanStart.cropCanvasX} y={shiftPanStart.cropCanvasY}>
+    {/* Stationary crop overlay during option+pan drag - rendered at fixed canvas position */}
+    {panStart && (
+      <Group x={panStart.cropCanvasX} y={panStart.cropCanvasY}>
         {/* Crop rect border - stationary during drag */}
         <Rect
           x={0}
           y={0}
-          width={shiftPanStart.cropRect.width}
-          height={shiftPanStart.cropRect.height}
+          width={panStart.cropRect.width}
+          height={panStart.cropRect.height}
           stroke="#ffffff"
           strokeWidth={2}
           dash={[5, 5]}
           listening={false}
         />
         {/* Rule of thirds grid */}
-        <Rect x={shiftPanStart.cropRect.width / 3} y={0} width={1} height={shiftPanStart.cropRect.height} fill="rgba(255,255,255,0.4)" listening={false} />
-        <Rect x={(shiftPanStart.cropRect.width * 2) / 3} y={0} width={1} height={shiftPanStart.cropRect.height} fill="rgba(255,255,255,0.4)" listening={false} />
-        <Rect x={0} y={shiftPanStart.cropRect.height / 3} width={shiftPanStart.cropRect.width} height={1} fill="rgba(255,255,255,0.4)" listening={false} />
-        <Rect x={0} y={(shiftPanStart.cropRect.height * 2) / 3} width={shiftPanStart.cropRect.width} height={1} fill="rgba(255,255,255,0.4)" listening={false} />
+        <Rect x={panStart.cropRect.width / 3} y={0} width={1} height={panStart.cropRect.height} fill="rgba(255,255,255,0.4)" listening={false} />
+        <Rect x={(panStart.cropRect.width * 2) / 3} y={0} width={1} height={panStart.cropRect.height} fill="rgba(255,255,255,0.4)" listening={false} />
+        <Rect x={0} y={panStart.cropRect.height / 3} width={panStart.cropRect.width} height={1} fill="rgba(255,255,255,0.4)" listening={false} />
+        <Rect x={0} y={(panStart.cropRect.height * 2) / 3} width={panStart.cropRect.width} height={1} fill="rgba(255,255,255,0.4)" listening={false} />
       </Group>
     )}
   </>

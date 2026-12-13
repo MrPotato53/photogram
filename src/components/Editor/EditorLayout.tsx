@@ -25,6 +25,7 @@ import { exportSlides, showInFolder, type ExportOptions } from '../../services/t
 import { flushPersistProject } from '../../services/projectPersistence';
 import { useEditorShortcuts } from '../../hooks/useEditorShortcuts';
 import { useThumbnailSync } from '../../hooks/useThumbnailSync';
+import { useSlideThumbnailPreload } from '../../hooks/useSlideThumbnailPreload';
 import { useShortcutsStore } from '../../stores/shortcutsStore';
 
 interface EditorLayoutProps {
@@ -149,6 +150,10 @@ export function EditorLayout({ projectId }: EditorLayoutProps) {
   // session — it must outlive the media pool panel, which the user can close
   // mid-import.
   useThumbnailSync();
+
+  // Decode slide-thumbnail images ahead of time so opening the slides panel
+  // is instant instead of a visible load.
+  useSlideThumbnailPreload();
 
   // Export handler — runs after modal closes. Yields to the event loop between
   // each slide render so the UI stays responsive (toDataURL at high pixelRatio

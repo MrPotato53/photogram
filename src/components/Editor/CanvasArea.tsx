@@ -26,6 +26,7 @@ import {
 } from '../../utils/photoFraming';
 import { buildPhotoPayload, emptyFramePayload } from '../../utils/photoTransfer';
 import { useEditorHistory } from '../../hooks/useEditorHistory';
+import { useGestureStore } from '../../stores/gestureStore';
 import { CropOverlay } from './CropOverlay';
 import { ContextMenu, ContextMenuItem } from '../common/ContextMenu';
 import { CanvasSlideIndicators } from './CanvasSlideIndicators';
@@ -198,8 +199,13 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
 
   // Track shift key for centered scaling
   const isShiftPressed = useRef(false);
-  // State version for crop mode shift+pan (triggers re-renders)
-  const [cropShiftPressed, setCropShiftPressed] = useState(false);
+  // Option/Alt held while in crop mode: arms panning the image inside the
+  // crop rectangle. Option is already the modifier for scaling the image in
+  // crop (option+scroll), so both "move the picture under the box" gestures
+  // share one key. It used to be Shift, which collided with the rotation
+  // dial's Shift = fine-tune: holding Shift dropped the full-size pan drag
+  // layer over the canvas and swallowed clicks on the dial.
+  const [cropPanModifierPressed, setCropPanModifierPressed] = useState(false);
 
   // Track active anchor for transform snapping
   const activeAnchorRef = useRef<string | null>(null);
@@ -586,28 +592,41 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
     // clipped group + proxy), remounting the node the transformer points at.
   }, [selectedElementId, cropModeElementId, loadedImages.get(selectedElementId ?? ''), elements.find((el) => el.id === selectedElementId)]);
 
-  // Track shift key
+  // Track modifier keys: Shift = centered scaling, Option/Alt = crop pan.
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Shift') {
         isShiftPressed.current = true;
-        // Update state for crop mode shift+pan
-        if (cropModeElementId) {
-          setCropShiftPressed(true);
-        }
+      }
+      // `altKey` rather than `e.key === 'Alt'`: on macOS, Option held with
+      // another key reports that key's (accented) character, so keying off
+      // the flag is the only reliable read.
+      if (e.altKey && cropModeElementId) {
+        setCropPanModifierPressed(true);
       }
     };
     const handleKeyUp = (e: KeyboardEvent) => {
       if (e.key === 'Shift') {
         isShiftPressed.current = false;
-        setCropShiftPressed(false);
       }
+      if (!e.altKey) {
+        setCropPanModifierPressed(false);
+      }
+    };
+    // A modifier's keyup is lost if focus leaves mid-press (Option triggers
+    // menu focus on some systems). Without this the pan layer would stay
+    // armed and keep swallowing clicks — the exact failure being fixed here.
+    const handleBlur = () => {
+      isShiftPressed.current = false;
+      setCropPanModifierPressed(false);
     };
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
     };
   }, [cropModeElementId]);
 
@@ -685,7 +704,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
           cropHeight: original.cropHeight,
         });
         cropOriginalStateRef.current = null;
-        setCropShiftPressed(false);
+        setCropPanModifierPressed(false);
       }
     },
     onCopy: copySelectedElement,
@@ -976,6 +995,39 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
     // Publish the drag so crop mode refuses to open mid-move and so `s`
     // switches from "toggle slides panel" to "swap" for its duration.
     useElementStore.getState().setDraggingElement(true);
+
+    // Register the drag so undo can abandon it. Cancel puts the element back
+    // where it was picked up and stops Konva's drag, so the pointer has to be
+    // released and pressed again before the move can resume.
+    const origin = elementMap.get(elementId);
+    if (origin) {
+      const { x: originX, y: originY } = origin;
+      useGestureStore.getState().beginGesture({
+        id: `element-drag:${elementId}`,
+        cancel: () => {
+          const node = stageRef.current?.findOne(`#${elementId}`);
+          if (node) {
+            node.stopDrag();
+            node.x(originX);
+            node.y(originY);
+          }
+          isDraggingRef.current = false;
+          useElementStore.getState().setDraggingElement(false);
+          dragSnapLinesRef.current = null;
+          // Drop any in-flight drop previews so nothing commits behind us.
+          elementFillPreviewRef.current = null;
+          setFillPreviewState(null);
+          elementReplacePreviewRef.current = null;
+          setReplacePreviewState(null);
+          elementSwapPreviewRef.current = null;
+          setSwapPreviewState(null);
+          setActiveGuides([]);
+          // Local-only: the element never left its committed position, so
+          // there is nothing to persist and nothing to add to history.
+          updateElementLocal(elementId, { x: originX, y: originY });
+        },
+      });
+    }
     // Dragging is an interaction: select the element (border + transformer
     // + current slide), same as a click. Konva fires dragstart without a
     // click when the user presses and immediately moves, which previously
@@ -1015,6 +1067,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
       stopAutoScroll();
       isDraggingRef.current = false;
       useElementStore.getState().setDraggingElement(false);
+      useGestureStore.getState().endGesture(`element-drag:${elementId}`);
 
       // Take this drag's snap lines and clear the ref (covers every exit
       // path below, including the replace/fill early returns)
@@ -1780,7 +1833,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
     }
     // Clear original state ref since crop was confirmed (not cancelled)
     cropOriginalStateRef.current = null;
-    setCropShiftPressed(false);
+    setCropPanModifierPressed(false);
     exitCropMode();
   };
 
@@ -1841,7 +1894,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
 
   const handleCropCancel = () => {
     // Restore original element state (position and crop values) as a LOCAL
-    // update — no history push, no backend call. Since shift+pan edits made
+    // update — no history push, no backend call. Since option+pan edits made
     // during crop mode were also local, the backend is still at the original
     // state and the global undo stack reflects whatever it held before crop
     // mode was entered.
@@ -1857,7 +1910,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
       });
     }
     cropOriginalStateRef.current = null;
-    setCropShiftPressed(false);
+    setCropPanModifierPressed(false);
     exitCropMode();
   };
 
@@ -2110,7 +2163,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
                       aspectRatio={cropAspectRatio}
                       onCropConfirm={handleCropConfirm}
                       onCancel={handleCropCancel}
-                      shiftPressed={cropShiftPressed}
+                      panModifierPressed={cropPanModifierPressed}
                       onElementDrag={handleCropElementDrag}
                       onElementScale={handleCropElementScale}
                       snapEnabled={snapEnabled}
