@@ -105,6 +105,9 @@ export interface ProjectSummary {
   updatedAt: string;
   accessedAt: string;
   thumbnail: string | null;
+  // Thumbnail file's modification time (ms). The path never changes between
+  // saves, so this is appended to the URL to bust the webview's image cache.
+  thumbnailVersion?: number | null;
 }
 
 export interface Preferences {
@@ -130,6 +133,10 @@ export interface Preferences {
   // enabled. Re-enabling a snap (or the master snap toggle) restores its guide
   // to the remembered state. Persists across projects and sessions.
   snapGuideVisibility: Record<'canvas' | 'margin' | 'grid', boolean>;
+  // Seconds an inactive project stays in memory after switching away (so
+  // switching back is instant). 0 = unload as soon as you leave. Null/absent
+  // on older configs = DEFAULT_PROJECT_UNLOAD_DELAY_SECONDS.
+  projectUnloadDelaySeconds: number | null;
 }
 
 export type SortOption = {

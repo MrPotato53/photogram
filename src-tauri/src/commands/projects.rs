@@ -3,9 +3,23 @@ use chrono::Utc;
 use std::fs;
 use std::path::PathBuf;
 use tauri::{command, AppHandle, Emitter, Manager};
-use super::utils::paths::{get_projects_dir, get_thumbnails_dir, get_assets_dir};
+use super::utils::paths::{get_projects_dir, get_thumbnails_dir, get_assets_dir, get_project_thumbnail_path};
 use super::utils::fs_atomic::write_atomic;
 use super::utils::image_processing::{generate_thumbnail, get_image_dimensions, THUMBNAIL_MAX_SIDE};
+
+/// The project's home-screen thumbnail, if one has been saved: its path and
+/// the file's modification time (ms since epoch). The time is handed to the
+/// frontend as a cache-buster — the path never changes between saves, so
+/// without it the webview keeps showing the first image it ever loaded.
+fn saved_project_thumbnail(app: &AppHandle, project_id: &str) -> Option<(String, i64)> {
+    let path = get_project_thumbnail_path(app, project_id);
+    let modified = fs::metadata(&path).ok()?.modified().ok()?;
+    let millis = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    Some((path.to_string_lossy().to_string(), millis))
+}
 
 #[command]
 pub fn get_all_projects(app: AppHandle) -> Result<Vec<ProjectSummary>, String> {
@@ -18,7 +32,14 @@ pub fn get_all_projects(app: AppHandle) -> Result<Vec<ProjectSummary>, String> {
             if path.extension().map_or(false, |ext| ext == "json") {
                 if let Ok(contents) = fs::read_to_string(&path) {
                     if let Ok(project) = serde_json::from_str::<Project>(&contents) {
-                        projects.push(ProjectSummary::from(&project));
+                        let mut summary = ProjectSummary::from(&project);
+                        // The file decides, not the JSON field: projects whose
+                        // field was wiped by a stale frontend write still have
+                        // their thumbnail on disk, and get it back here.
+                        let saved = saved_project_thumbnail(&app, &project.id);
+                        summary.thumbnail = saved.as_ref().map(|(p, _)| p.clone());
+                        summary.thumbnail_version = saved.map(|(_, v)| v);
+                        projects.push(summary);
                     }
                 }
             }
@@ -38,6 +59,7 @@ pub fn get_project(app: AppHandle, id: String) -> Result<Project, String> {
 
     let mut project: Project =
         serde_json::from_str(&contents).map_err(|e| format!("Failed to parse project: {}", e))?;
+    project.thumbnail = saved_project_thumbnail(&app, &id).map(|(p, _)| p);
 
     // Backfill file_size for media imported before this field existed. One
     // stat() per entry — only fills entries with file_size == 0 to avoid
@@ -176,6 +198,11 @@ pub fn update_project(app: AppHandle, project: Project) -> Result<Project, Strin
 
     let mut updated_project = project;
     updated_project.updated_at = Utc::now();
+    // The thumbnail is generated in the background and is never the
+    // frontend's to set. Its in-memory copy is whatever was current when the
+    // project was loaded — null for a project that had none yet — so trusting
+    // it here erased every thumbnail saved since, on the very next edit.
+    updated_project.thumbnail = saved_project_thumbnail(&app, &updated_project.id).map(|(p, _)| p);
 
     let json = serde_json::to_string_pretty(&updated_project)
         .map_err(|e| format!("Failed to serialize project: {}", e))?;
@@ -199,6 +226,12 @@ pub fn delete_project(app: AppHandle, id: String) -> Result<(), String> {
     if thumbnails_dir.exists() {
         fs::remove_dir_all(&thumbnails_dir)
             .map_err(|e| format!("Failed to delete thumbnails directory: {}", e))?;
+    }
+
+    // Delete the home-screen thumbnail
+    let project_thumb = get_project_thumbnail_path(&app, &id);
+    if project_thumb.exists() {
+        let _ = fs::remove_file(&project_thumb);
     }
 
     // Delete assets directory (embedded element images)
@@ -228,6 +261,11 @@ pub fn save_project_thumbnail(
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
 
+    // The id becomes a filename; refuse anything that could escape the dir.
+    if project_id.is_empty() || project_id.contains(['/', '\\']) || project_id.contains("..") {
+        return Err("Invalid project id".to_string());
+    }
+
     // Create thumbnails directory for project previews
     let thumbnails_dir = app.path()
         .app_data_dir()
@@ -246,8 +284,7 @@ pub fn save_project_thumbnail(
     let image_bytes = STANDARD.decode(base64_data)
         .map_err(|e| format!("Failed to decode base64 image: {}", e))?;
 
-    // Save as JPEG file
-    let thumb_path = thumbnails_dir.join(format!("{}.jpg", project_id));
+    let thumb_path = get_project_thumbnail_path(&app, &project_id);
 
     // Load and resize the image for consistent thumbnail size
     let img = image::load_from_memory(&image_bytes)
@@ -256,23 +293,22 @@ pub fn save_project_thumbnail(
     // Resize to max 400x400 for project thumbnail (larger than media thumbnails)
     let resized = img.resize(400, 400, image::imageops::FilterType::Lanczos3);
 
-    resized.save(&thumb_path)
+    // Write-then-rename so the home screen can never read a half-written
+    // file, and a failed save leaves the previous thumbnail intact.
+    let tmp_path = thumbnails_dir.join(format!("{}.tmp.jpg", project_id));
+    resized
+        .save(&tmp_path)
         .map_err(|e| format!("Failed to save project thumbnail: {}", e))?;
+    fs::rename(&tmp_path, &thumb_path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("Failed to replace project thumbnail: {}", e)
+    })?;
 
+    // No project-JSON rewrite: `get_all_projects`, `get_project` and
+    // `update_project` all read the thumbnail from the file, so the old
+    // read-modify-write here (which could race with `update_project` and
+    // drop its changes) is no longer needed.
     let thumb_path_str = thumb_path.to_string_lossy().to_string();
-
-    // Update project with thumbnail path
-    let projects_dir = get_projects_dir(&app);
-    let project_path = projects_dir.join(format!("{}.json", project_id));
-
-    if let Ok(contents) = fs::read_to_string(&project_path) {
-        if let Ok(mut project) = serde_json::from_str::<Project>(&contents) {
-            project.thumbnail = Some(thumb_path_str.clone());
-            if let Ok(json) = serde_json::to_string_pretty(&project) {
-                let _ = write_atomic(&project_path, &json);
-            }
-        }
-    }
 
     Ok(thumb_path_str)
 }

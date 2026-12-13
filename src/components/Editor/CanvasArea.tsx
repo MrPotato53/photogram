@@ -14,7 +14,7 @@ import { useHistoryStore } from '../../stores/historyStore';
 import { usePanelStore } from '../../stores/panelStore';
 import { usePreferencesStore } from '../../stores/preferencesStore';
 import { canvasResolutionToPixelRatio } from '../../constants/canvasResolutions';
-import { saveProjectThumbnail, updateProject } from '../../services/tauri';
+import { updateProject } from '../../services/tauri';
 import { calculateSnapLines, findSnap, findTransformSnap, guidesEqual, type SnapLines } from '../../utils/snapping';
 import { getRotatedBounds } from '../../utils/coordinates';
 import {
@@ -504,63 +504,9 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
     return () => resizeObserver.disconnect();
   }, [aspectRatio]);
 
-  // Project thumbnail generator. Renders the FIRST slide only (most
-  // recognizable) via the clean single-slide export path (UI hidden, one
-  // slide) at ~480px tall — instead of a low-res whole-canvas capture.
-  const generateSnapshot = useCallback(() => {
-    // targetWidth chosen so the slide renders ~480px tall regardless of aspect
-    // ratio (height = DESIGN_HEIGHT * targetWidth / slideWidth = 480).
-    const targetWidth = designSize.width * (480 / DESIGN_HEIGHT);
-    return renderSlideForPreview(0, targetWidth);
-  }, [renderSlideForPreview, designSize.width]);
-
-  // Debounced background thumbnail save on content changes
-  const thumbnailTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastSavedRef = useRef<string>('');
-
-  useEffect(() => {
-    if (!project?.id || elements.length === 0) return;
-
-    // Skip if currently dragging - wait until drag ends
-    if (isDraggingRef.current) return;
-
-    // Clear any pending save
-    if (thumbnailTimeoutRef.current) {
-      clearTimeout(thumbnailTimeoutRef.current);
-    }
-
-    // Debounce: save thumbnail 5 seconds after last change (increased from 3)
-    thumbnailTimeoutRef.current = setTimeout(() => {
-      // Double-check we're not dragging when the timeout fires
-      if (isDraggingRef.current) return;
-
-      // Use requestIdleCallback for low-priority work
-      const saveThumb = () => {
-        // Final check before expensive operation
-        if (isDraggingRef.current) return;
-
-        const imageData = generateSnapshot();
-        if (imageData && imageData !== lastSavedRef.current) {
-          lastSavedRef.current = imageData;
-          saveProjectThumbnail(project.id, imageData).catch((err) => {
-            console.error('Background thumbnail save failed:', err);
-          });
-        }
-      };
-
-      if ('requestIdleCallback' in window) {
-        requestIdleCallback(saveThumb, { timeout: 10000 });
-      } else {
-        setTimeout(saveThumb, 100);
-      }
-    }, 5000);
-
-    return () => {
-      if (thumbnailTimeoutRef.current) {
-        clearTimeout(thumbnailTimeoutRef.current);
-      }
-    };
-  }, [project?.id, elements, generateSnapshot]);
+  // Home-screen thumbnails are saved by services/projectThumbnail, which
+  // renders from project data — so a save is never lost when this canvas
+  // unmounts (the user leaving the project).
 
   // Image loading is handled by useCanvasImages hook
 

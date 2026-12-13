@@ -63,7 +63,9 @@ export function ProjectCard({ project, onOpen, onRename, onDelete }: ProjectCard
         <div className="relative aspect-square bg-theme-bg-tertiary flex items-center justify-center">
           {project.thumbnail ? (
             <img
-              src={convertFileSrc(project.thumbnail)}
+              // The file path is the same for every save; the version (file
+              // mtime) busts the webview cache so a new save actually shows.
+              src={`${convertFileSrc(project.thumbnail)}?v=${project.thumbnailVersion ?? 0}`}
               alt={project.name}
               className="w-full h-full object-cover"
             />

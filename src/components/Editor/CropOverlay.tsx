@@ -8,6 +8,7 @@ import { useCropRect } from '../../hooks/crop/useCropRect';
 import { useCropSnapping } from '../../hooks/crop/useCropSnapping';
 import { useCropEdgeHandles } from '../../hooks/crop/useCropEdgeHandles';
 import { findTransformSnap } from '../../utils/snapping';
+import { cropOriginForStationaryWindow } from '../../utils/photoFraming';
 import {
   contentRenderScale,
   contentPivotDisplay,
@@ -716,6 +717,14 @@ export function CropOverlay({
   scaleFullBoundsRef.current = fullBounds;
   const scaleElementRef = useRef({ x: element.x, y: element.y });
   scaleElementRef.current = { x: element.x, y: element.y };
+  // Where the crop rect sits on the CANVAS right now. Both zoom paths
+  // (option+scroll, angle refit) must leave this point exactly where it is:
+  // the box is only ever moved by dragging it.
+  const cropRectCanvasPosRef = useRef({ x: 0, y: 0 });
+  cropRectCanvasPosRef.current = {
+    x: element.x - existingCropX * fullBounds.width + cropRect.x,
+    y: element.y - existingCropY * fullBounds.height + cropRect.y,
+  };
 
   const scaleHistoryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
@@ -818,11 +827,17 @@ export function CropOverlay({
       const clampedCropX = newCropRect.x;
       const clampedCropY = newCropRect.y;
 
-      // New normalized element crop values
+      // New normalized element crop values. The origin is solved from the
+      // box's canvas position so the box stays put and only the image moves
+      // (including any shift the bounds clamp above needed).
       const newCropWidth = currentCropW / clampedScale;
       const newCropHeight = currentCropH / clampedScale;
-      const newCropXNorm = clampedCropX / newFullBoundsW;
-      const newCropYNorm = clampedCropY / newFullBoundsH;
+      const { cropX: newCropXNorm, cropY: newCropYNorm } = cropOriginForStationaryWindow(
+        scaleElementRef.current,
+        cropRectCanvasPosRef.current,
+        { x: clampedCropX, y: clampedCropY },
+        { width: newFullBoundsW, height: newFullBoundsH }
+      );
 
       // Update element crop values (element.x/y and width/height stay same)
       onElementScale({
@@ -988,9 +1003,16 @@ export function CropOverlay({
 
     if (zoom !== 1) {
       refitJustAppliedRef.current = true;
+      // Same rule as option+scroll: the box holds its canvas position.
+      const origin = cropOriginForStationaryWindow(
+        scaleElementRef.current,
+        cropRectCanvasPosRef.current,
+        newRect,
+        { width: newFullW, height: newFullH }
+      );
       onElementScale({
-        cropX: newRect.x / newFullW,
-        cropY: newRect.y / newFullH,
+        cropX: origin.cropX,
+        cropY: origin.cropY,
         cropWidth: scaleCropWRef.current / zoom,
         cropHeight: scaleCropHRef.current / zoom,
       });

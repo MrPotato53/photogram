@@ -193,6 +193,10 @@ pub struct ProjectSummary {
     pub updated_at: DateTime<Utc>,
     pub accessed_at: DateTime<Utc>,
     pub thumbnail: Option<String>,
+    /// Modification time (ms) of the thumbnail file. The path is the same for
+    /// every save, so the frontend appends this to bust the webview's cache.
+    #[serde(default)]
+    pub thumbnail_version: Option<i64>,
 }
 
 impl From<&Project> for ProjectSummary {
@@ -206,6 +210,7 @@ impl From<&Project> for ProjectSummary {
             updated_at: project.updated_at,
             accessed_at: project.accessed_at,
             thumbnail: project.thumbnail.clone(),
+            thumbnail_version: None,
         }
     }
 }
@@ -241,6 +246,12 @@ pub struct Preferences {
     // across projects and sessions.
     #[serde(default)]
     pub snap_guide_visibility: SnapGuideVisibility,
+    // Seconds an inactive project stays loaded in memory after the user
+    // switches away, so switching back is instant. None = app default (30).
+    // Optional so configs written before this existed read as "default"
+    // rather than as 0 (which would mean "unload immediately").
+    #[serde(default)]
+    pub project_unload_delay_seconds: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -264,6 +275,7 @@ impl Preferences {
             custom_aspect_ratios: Vec::new(),
             canvas_resolution: "1080".to_string(),
             snap_guide_visibility: SnapGuideVisibility::default(),
+            project_unload_delay_seconds: None,
         }
     }
 }

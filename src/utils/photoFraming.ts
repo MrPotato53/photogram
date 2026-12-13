@@ -64,6 +64,36 @@ export function getFullImageRect(
 }
 
 /**
+ * The `cropX`/`cropY` that seat a re-scaled image so the crop window stays
+ * exactly where it is on the canvas.
+ *
+ * In crop mode the image's top-left is `element.x − cropX · fullWidth`
+ * (see getFullImageRect), and the crop rectangle sits `windowLocal` into the
+ * image. Writing `cropX = windowLocal.x / fullWidth` — what the zoom paths
+ * used to do — pins the image origin so the window lands on `element.x`,
+ * which is only true while the box hasn't been moved off the frame's own
+ * origin. Once the user drags the box (e.g. to the image's top-left corner),
+ * every zoom step snapped it back. Solving for the origin from the box's
+ * canvas position instead keeps the box fixed and moves only the image.
+ *
+ * `windowCanvas` — the crop rect's canvas position BEFORE the change.
+ * `windowLocal`  — its position inside the NEW image (already clamped).
+ */
+export function cropOriginForStationaryWindow(
+  element: Pick<Element, 'x' | 'y'>,
+  windowCanvas: { x: number; y: number },
+  windowLocal: { x: number; y: number },
+  newFull: { width: number; height: number }
+): { cropX: number; cropY: number } {
+  const imageOriginX = windowCanvas.x - windowLocal.x;
+  const imageOriginY = windowCanvas.y - windowLocal.y;
+  return {
+    cropX: (element.x - imageOriginX) / newFull.width,
+    cropY: (element.y - imageOriginY) / newFull.height,
+  };
+}
+
+/**
  * Centred cover crop: the largest window of the frame's shape that fits
  * inside a `mediaWidth × mediaHeight` source. Nothing is stretched and
  * nothing is letterboxed — the overflowing axis is trimmed evenly on both

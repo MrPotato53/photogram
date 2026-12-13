@@ -56,8 +56,20 @@ interface HistoryState {
   trackOrphanedAsset: (assetPath: string, mediaId?: string) => void;
   restoreDeletedAsset: (assetPath: string) => void;
 
+  // Per-project session hand-off. Undo history belongs to a project, so
+  // leaving one parks its stack and returning restores it.
+  exportSession: () => HistorySessionState;
+  importSession: (session: HistorySessionState) => void;
+
   // Internal helpers
   _setUndoRedoInProgress: (value: boolean) => void;
+}
+
+/** One project's undo stack, as parked while that project is in the background. */
+export interface HistorySessionState {
+  entries: HistoryEntry[];
+  currentIndex: number;
+  deletedAssets: Map<string, DeletedAssetInfo>;
 }
 
 const DEFAULT_CONFIG: HistoryConfig = {
@@ -343,6 +355,27 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
       pendingSnapshot: null,
       pendingContext: null,
       deletedAssets: new Map(),
+    });
+  },
+
+  exportSession: () => {
+    // Fold any debounced transform into the stack first, or it's lost.
+    get().commitPending();
+    const { entries, currentIndex, deletedAssets } = get();
+    return { entries, currentIndex, deletedAssets: new Map(deletedAssets) };
+  },
+
+  importSession: (session) => {
+    get().clear();
+    // clear() forgets the module-level soft-delete tracking; re-register this
+    // project's soft-deleted assets so undo can still restore them.
+    for (const info of session.deletedAssets.values()) {
+      softDeleteAsset(info);
+    }
+    set({
+      entries: session.entries,
+      currentIndex: session.currentIndex,
+      deletedAssets: new Map(session.deletedAssets),
     });
   },
 

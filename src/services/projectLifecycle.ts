@@ -1,0 +1,72 @@
+import { useProjectStore } from '../stores/projectStore';
+import { useHistoryStore } from '../stores/historyStore';
+import { useSlideStore } from '../stores/slideStore';
+import { useElementStore } from '../stores/elementStore';
+import { useCropStore } from '../stores/cropStore';
+import { seedImageCache } from '../utils/imageCache';
+import { flushPersistProject } from './projectPersistence';
+import { captureProjectImages, parkSession, takeParkedSession } from './projectSessions';
+import { flushProjectThumbnail, noteProjectChanged, primeProjectThumbnail } from './projectThumbnail';
+
+/**
+ * Opening and leaving a project in the editor.
+ *
+ * The editor's stores hold one project at a time. Leaving parks the project
+ * (see projectSessions) instead of discarding it; opening one that is still
+ * parked restores it from memory — no disk read, no re-decode, undo history
+ * intact — and otherwise loads it from disk as before.
+ */
+
+/** Make `projectId` the project the editor shows. */
+export async function openProject(projectId: string): Promise<void> {
+  const parked = takeParkedSession(projectId);
+  if (parked) {
+    // Seed photos BEFORE the project lands so the canvas's first pass finds
+    // every image already decoded.
+    for (const [url, img] of parked.images) seedImageCache(url, img);
+    useProjectStore.getState().restoreProject(parked.project);
+    useHistoryStore.getState().importSession(parked.history);
+    const lastSlide = Math.max(0, parked.project.slides.length - 1);
+    useSlideStore.setState({ currentSlideIndex: Math.min(parked.slideIndex, lastSlide) });
+    return;
+  }
+
+  useSlideStore.setState({ currentSlideIndex: 0 });
+  await useProjectStore.getState().loadProject(projectId);
+  const loaded = useProjectStore.getState().project;
+  if (loaded?.id === projectId) primeProjectThumbnail(loaded);
+}
+
+/**
+ * The user is switching away from `projectId` (another tab, or home).
+ * Persists anything pending, kicks off the thumbnail save, and parks the
+ * project. Work already running for it (an export) is unaffected — it never
+ * depended on the editor being open.
+ */
+export function leaveProject(projectId: string): void {
+  const project = useProjectStore.getState().project;
+  if (!project || project.id !== projectId) {
+    // Left before it finished loading; make sure the late result is dropped.
+    useProjectStore.getState().clearProject();
+    return;
+  }
+
+  useCropStore.getState().exitCropMode();
+  flushPersistProject();
+
+  // Capture the final state in the thumbnail NOW rather than after the
+  // debounce — waiting is exactly what used to lose it.
+  noteProjectChanged(project);
+  void flushProjectThumbnail(projectId);
+
+  parkSession({
+    project,
+    history: useHistoryStore.getState().exportSession(),
+    slideIndex: useSlideStore.getState().currentSlideIndex,
+    images: captureProjectImages(project),
+  });
+
+  useHistoryStore.getState().clear();
+  useElementStore.getState().selectElement(null);
+  useProjectStore.getState().clearProject();
+}

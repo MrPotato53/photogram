@@ -85,3 +85,19 @@ export function isPreloading(url: string): boolean {
 export function clearImageCache(): void {
   cache.clear();
 }
+
+/**
+ * Put an already-decoded image back in the cache. Used when a project held
+ * in memory is reopened, so its photos paint from memory on the first frame.
+ */
+export function seedImageCache(url: string, img: HTMLImageElement): void {
+  if (img.complete && img.naturalWidth > 0) touch(url, img);
+}
+
+/**
+ * Drop specific URLs — a project being unloaded releases its own photos
+ * without disturbing whatever the open project is using.
+ */
+export function evictImages(urls: Iterable<string>): void {
+  for (const url of urls) cache.delete(url);
+}

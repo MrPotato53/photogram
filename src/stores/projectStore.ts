@@ -2,13 +2,12 @@ import { create } from 'zustand';
 import type { Project } from '../types';
 import type { HistoryOperationContext } from '../types/history';
 import { getProject } from '../services/tauri';
-import { clearImageCache } from '../utils/imageCache';
 import { useHistoryStore, setCurrentProjectId, setProjectStoreGetter } from './historyStore';
 import { useSnapStore, setSnapProjectStoreGetter } from './snapStore';
 
-// Last project loaded — used to clear the image cache only on real
-// project switches (not same-project reloads, where URLs are still valid).
-let lastLoadedProjectId: string | null = null;
+// The most recently requested project. A slow load that finishes after the
+// user has already moved on must not overwrite what they're looking at now.
+let latestRequestedProjectId: string | null = null;
 
 interface ProjectState {
   project: Project | null;
@@ -19,6 +18,10 @@ interface ProjectState {
   refreshProject: () => Promise<void>;
   setProject: (project: Project, context?: HistoryOperationContext) => void;
   setProjectSilent: (project: Project) => void;
+  /** Install an in-memory project without a disk read (reopening a parked one). */
+  restoreProject: (project: Project) => void;
+  /** Nothing open (the user left the project). */
+  clearProject: () => void;
 }
 
 export const useProjectStore = create<ProjectState>((set, get) => ({
@@ -28,14 +31,13 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 
   loadProject: async (id: string) => {
     set({ isLoading: true, error: null });
-    // Switching to a different project: drop the other project's decoded
-    // images so they don't stay resident in memory.
-    if (lastLoadedProjectId !== null && lastLoadedProjectId !== id) {
-      clearImageCache();
-    }
-    lastLoadedProjectId = id;
+    // No blanket image-cache clear here any more: a project's photos are
+    // released when that project unloads (see services/projectSessions), so
+    // switching back within the keep-in-memory window doesn't re-decode them.
+    latestRequestedProjectId = id;
     try {
       const project = await getProject(id);
+      if (latestRequestedProjectId !== id) return;
       set({ project, isLoading: false });
 
       // Hydrate snap settings from persisted project data
@@ -52,6 +54,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       });
     } catch (error) {
       console.error('Failed to load project:', error);
+      if (latestRequestedProjectId !== id) return;
       set({ error: String(error), isLoading: false });
     }
   },
@@ -75,6 +78,18 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     if (context) {
       useHistoryStore.getState().pushState(project, context);
     }
+  },
+
+  restoreProject: (project: Project) => {
+    latestRequestedProjectId = project.id;
+    set({ project, isLoading: false, error: null });
+    useSnapStore.getState().hydrateFromProject(project.snapSettings);
+    setCurrentProjectId(project.id);
+  },
+
+  clearProject: () => {
+    latestRequestedProjectId = null;
+    set({ project: null, isLoading: true, error: null });
   },
 
   // Set project without tracking in history (for undo/redo operations)

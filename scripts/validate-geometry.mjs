@@ -895,6 +895,77 @@ check('an upright crop against the top edge is left exactly where it is', () => 
   }
 });
 
+check('option+scroll zoom never moves the crop rectangle on the canvas', () => {
+  // The reported case: the box was dragged off the frame's origin (to the
+  // image's top-left corner), then the image was zoomed. The box is pinned
+  // to the canvas; only the image may move or scale underneath it.
+  for (const deg of ANGLES) {
+    for (let t = 0; t < 200; t++) {
+      const element = {
+        x: rand() * 500,
+        y: rand() * 500,
+        width: 200 + rand() * 400,
+        height: 200 + rand() * 400,
+        cropX: rand() * 0.3,
+        cropY: rand() * 0.3,
+        cropWidth: 0.4 + rand() * 0.3,
+        cropHeight: 0.4 + rand() * 0.3,
+      };
+      const full = F.getFullImageRect(element);
+      // A window somewhere OTHER than the frame's own crop window.
+      const w = full.width * (0.2 + rand() * 0.3);
+      const h = full.height * (0.2 + rand() * 0.3);
+      let rect = { x: rand() * (full.width - w), y: rand() * (full.height - h), width: w, height: h };
+      if (t % 4 === 0) rect = { ...rect, x: 0, y: 0 }; // hard against the top-left
+      if (deg) rect = R.clampWindowToRotatedImage(full.width, full.height, deg, rect);
+      const canvasBefore = { x: full.x + rect.x, y: full.y + rect.y };
+
+      const s = 0.6 + rand() * 1.4;
+      const floor = deg
+        ? R.minImageScaleForRotation(full.width, full.height, w, h, deg)
+        : Math.max(w / full.width, h / full.height);
+      const scale = Math.max(s, floor);
+      const nW = full.width * scale;
+      const nH = full.height * scale;
+      const proposed = {
+        x: scale * (rect.x + w / 2) - w / 2,
+        y: scale * (rect.y + h / 2) - h / 2,
+        width: w,
+        height: h,
+      };
+      const local = deg
+        ? R.clampWindowToRotatedImage(nW, nH, deg, proposed)
+        : {
+            ...proposed,
+            x: Math.max(0, Math.min(proposed.x, nW - w)),
+            y: Math.max(0, Math.min(proposed.y, nH - h)),
+          };
+
+      const origin = F.cropOriginForStationaryWindow(element, canvasBefore, local, {
+        width: nW,
+        height: nH,
+      });
+      const after = F.getFullImageRect({
+        ...element,
+        ...origin,
+        cropWidth: element.cropWidth / scale,
+        cropHeight: element.cropHeight / scale,
+      });
+
+      near(after.width, nW, 1e-6, 'image width');
+      near(after.x + local.x, canvasBefore.x, 1e-6, `crop rect moved horizontally at ${deg}°`);
+      near(after.y + local.y, canvasBefore.y, 1e-6, `crop rect moved vertically at ${deg}°`);
+      if (!deg) {
+        // Still fully covered by the image: no empty space inside the box.
+        ok(after.x <= canvasBefore.x + 1e-6, 'empty space at the left of the box');
+        ok(after.y <= canvasBefore.y + 1e-6, 'empty space at the top of the box');
+        ok(after.x + nW >= canvasBefore.x + w - 1e-6, 'empty space at the right of the box');
+        ok(after.y + nH >= canvasBefore.y + h - 1e-6, 'empty space at the bottom of the box');
+      }
+    }
+  }
+});
+
 // ── report ───────────────────────────────────────────────────────────
 rmSync(outDir, { recursive: true, force: true });
 

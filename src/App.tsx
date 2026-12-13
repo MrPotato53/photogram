@@ -7,6 +7,8 @@ import { useShortcutsStore } from './stores/shortcutsStore';
 import { TabBar } from './components/TabBar';
 import { HomePage } from './components/Home';
 import { EditorLayout } from './components/Editor/EditorLayout';
+import { TaskTray } from './components/TaskTray';
+import { useThumbnailSync } from './hooks/useThumbnailSync';
 
 export default function App() {
   const { loadPreferences } = usePreferencesStore();
@@ -30,6 +32,9 @@ export default function App() {
     };
   }, []);
 
+  // App-wide: thumbnails keep arriving for projects in the background too.
+  useThumbnailSync();
+
   const activeTab = tabs.find((t) => t.id === activeTabId);
 
   return (
@@ -38,9 +43,14 @@ export default function App() {
       <div className="flex-1 overflow-hidden">
         {activeTab?.type === 'home' && <HomePage />}
         {activeTab?.type === 'project' && activeTab.projectId && (
-          <EditorLayout projectId={activeTab.projectId} />
+          // Keyed per project: each project gets a fresh editor tree instead
+          // of inheriting the previous project's local UI state (crop refs,
+          // zoom, loaded-image maps). Fast because the project itself and its
+          // decoded photos come back from memory (services/projectSessions).
+          <EditorLayout key={activeTab.projectId} projectId={activeTab.projectId} />
         )}
       </div>
+      <TaskTray />
     </div>
   );
 }

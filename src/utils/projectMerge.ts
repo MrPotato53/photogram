@@ -36,3 +36,23 @@ export function preserveLiveThumbnails(incoming: Project, live: Project | null):
 
   return changed ? { ...incoming, mediaPool } : incoming;
 }
+
+/**
+ * Apply backend-announced thumbnail paths (by media id) to a project.
+ * Returns the same object when nothing changed, so callers can skip work.
+ */
+export function withThumbnailPaths(
+  project: Project,
+  updates: ReadonlyArray<{ mediaId: string; thumbnailPath: string }>
+): Project {
+  if (updates.length === 0) return project;
+  const byId = new Map(updates.map((u) => [u.mediaId, u.thumbnailPath]));
+  let changed = false;
+  const mediaPool = project.mediaPool.map((media) => {
+    const path = byId.get(media.id);
+    if (path === undefined || media.thumbnailPath === path) return media;
+    changed = true;
+    return { ...media, thumbnailPath: path };
+  });
+  return changed ? { ...project, mediaPool } : project;
+}

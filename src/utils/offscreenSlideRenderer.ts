@@ -1,0 +1,176 @@
+import Konva from 'konva';
+import { convertFileSrc } from '@tauri-apps/api/core';
+import type { Element, Project } from '../types';
+import { planPhotoDraw } from './konvaPhotoProps';
+import { preloadImage } from './imageCache';
+import { DESIGN_HEIGHT, getSlideWidth } from './designConstants';
+
+/**
+ * Renders slides straight from project DATA, on a detached Konva stage.
+ *
+ * Export and the home-screen thumbnail used to capture the editor's live
+ * canvas. That tied both to the editor being on screen: leaving the project
+ * unmounted the stage mid-export (killing it) and cancelled any pending
+ * thumbnail save. Drawing from data makes both independent of what the user
+ * is looking at, and leaves the live canvas's caches and selection UI alone.
+ *
+ * Photos go through `planPhotoDraw`, the same plan the canvas and the slide
+ * strip use, so all three agree on crop, flip and straighten.
+ */
+
+/** Which source each photo is drawn from. */
+export type ImageSource = 'full' | 'thumbnail';
+
+export interface RenderOptions {
+  /** Output pixels per design pixel. */
+  pixelRatio: number;
+  format: 'png' | 'jpeg';
+  /** 0–1, JPEG only. */
+  quality: number;
+}
+
+export interface SlideRenderer {
+  /** Data URL for one slide. Throws if the canvas can't be encoded. */
+  render: (slideIndex: number, options: RenderOptions) => string;
+  /** Photos whose image could not be loaded (missing/unreadable file). */
+  missingElementIds: string[];
+  /** Release the stage. The renderer is unusable afterwards. */
+  destroy: () => void;
+}
+
+const PLACEHOLDER_FILL = '#e5e7eb';
+const PLACEHOLDER_STROKE = '#d1d5db';
+const PLACEHOLDER_ICON = '#9ca3af';
+
+function imagePathFor(element: Element, project: Project, source: ImageSource): string | null {
+  const media = element.mediaId ? project.mediaPool.find((m) => m.id === element.mediaId) : undefined;
+  const full = element.assetPath || media?.filePath || null;
+  if (source === 'thumbnail') return media?.thumbnailPath || full;
+  return full;
+}
+
+/** Decode every photo the project draws. Reuses the shared image cache. */
+async function loadImages(
+  project: Project,
+  source: ImageSource
+): Promise<{ images: Map<string, HTMLImageElement>; missing: string[] }> {
+  const photos = project.elements.filter((el) => el.type === 'photo' && el.mediaId);
+  const images = new Map<string, HTMLImageElement>();
+  const missing: string[] = [];
+
+  await Promise.all(
+    photos.map(async (element) => {
+      const path = imagePathFor(element, project, source);
+      const img = path ? await preloadImage(convertFileSrc(path)) : null;
+      if (img && img.naturalWidth > 0) {
+        images.set(element.id, img);
+      } else {
+        missing.push(element.id);
+      }
+    })
+  );
+  return { images, missing };
+}
+
+function drawPlaceholder(element: Element): Konva.Group {
+  const group = new Konva.Group({
+    x: element.x,
+    y: element.y,
+    width: element.width,
+    height: element.height,
+    rotation: element.rotation,
+  });
+  const plusSize = Math.min(element.width, element.height) * 0.3;
+  const cx = element.width / 2;
+  const cy = element.height / 2;
+  group.add(
+    new Konva.Rect({
+      width: element.width,
+      height: element.height,
+      fill: PLACEHOLDER_FILL,
+      stroke: PLACEHOLDER_STROKE,
+      strokeWidth: 1,
+      dash: [8, 4],
+    }),
+    new Konva.Rect({ x: cx - plusSize / 2, y: cy - plusSize / 12, width: plusSize, height: plusSize / 6, fill: PLACEHOLDER_ICON }),
+    new Konva.Rect({ x: cx - plusSize / 12, y: cy - plusSize / 2, width: plusSize / 6, height: plusSize, fill: PLACEHOLDER_ICON })
+  );
+  return group;
+}
+
+function drawPhoto(element: Element, image: HTMLImageElement): Konva.Shape | Konva.Group {
+  const plan = planPhotoDraw(element, image.naturalWidth, image.naturalHeight);
+  if (plan.kind === 'flat') {
+    return new Konva.Image({ image, ...plan.image, perfectDrawEnabled: false });
+  }
+  const clip = new Konva.Group({
+    ...plan.clip,
+    clipFunc: (ctx) => {
+      ctx.rect(0, 0, element.width, element.height);
+    },
+  });
+  clip.add(new Konva.Image({ image, ...plan.image, perfectDrawEnabled: false }));
+  return clip;
+}
+
+/**
+ * Prepare a renderer for `project`. Images are loaded once up front and
+ * shared by every slide rendered from it.
+ *
+ * The project is read at call time only — later edits don't affect a render
+ * already in progress, which is what "export what I had when I pressed
+ * Export" should mean.
+ */
+export async function createSlideRenderer(
+  project: Project,
+  source: ImageSource = 'full'
+): Promise<SlideRenderer> {
+  const { images, missing } = await loadImages(project, source);
+  const slideWidth = getSlideWidth(project.aspectRatio);
+  const totalWidth = slideWidth * Math.max(1, project.slides.length);
+
+  const stage = new Konva.Stage({
+    container: document.createElement('div'),
+    width: slideWidth,
+    height: DESIGN_HEIGHT,
+    listening: false,
+  });
+  const layer = new Konva.Layer({ listening: false });
+  stage.add(layer);
+
+  layer.add(new Konva.Rect({ x: 0, y: 0, width: totalWidth, height: DESIGN_HEIGHT, fill: 'white' }));
+  const content = new Konva.Group({
+    clipFunc: (ctx) => {
+      ctx.rect(0, 0, totalWidth, DESIGN_HEIGHT);
+    },
+  });
+  layer.add(content);
+
+  const sorted = [...project.elements].sort((a, b) => a.zIndex - b.zIndex);
+  for (const element of sorted) {
+    if (element.type === 'placeholder') {
+      content.add(drawPlaceholder(element));
+      continue;
+    }
+    const image = images.get(element.id);
+    if (image) content.add(drawPhoto(element, image));
+  }
+
+  return {
+    missingElementIds: missing,
+    render: (slideIndex, { pixelRatio, format, quality }) => {
+      // Shift the layer so the requested slide sits in the stage window.
+      layer.x(-slideIndex * slideWidth);
+      return stage.toDataURL({
+        x: 0,
+        y: 0,
+        width: slideWidth,
+        height: DESIGN_HEIGHT,
+        pixelRatio,
+        mimeType: format === 'png' ? 'image/png' : 'image/jpeg',
+        quality: format === 'jpeg' ? quality : undefined,
+      });
+    },
+    destroy: () => stage.destroy(),
+  };
+}

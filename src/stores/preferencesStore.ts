@@ -4,6 +4,10 @@ import { getPreferences, savePreferences } from '../services/tauri';
 import { useShortcutsStore } from './shortcutsStore';
 import { DEFAULT_CANVAS_RESOLUTION } from '../constants/canvasResolutions';
 
+export const DEFAULT_PROJECT_UNLOAD_DELAY_SECONDS = 30;
+/** Upper bound for the setting — a day. Beyond that it's "never", in effect. */
+export const MAX_PROJECT_UNLOAD_DELAY_SECONDS = 86_400;
+
 interface PreferencesState {
   preferences: Preferences;
   isLoading: boolean;
@@ -22,6 +26,15 @@ interface PreferencesState {
   setKeyboardShortcuts: (overrides: Record<string, string>) => Promise<void>;
   /** Replace the user's custom aspect-ratio presets + persist. */
   setCustomAspectRatios: (ratios: Preferences['customAspectRatios']) => Promise<void>;
+  /** Seconds to keep a project in memory after leaving it + persist. */
+  setProjectUnloadDelaySeconds: (seconds: number) => Promise<void>;
+}
+
+/** The effective unload delay, with the default applied and range enforced. */
+export function getProjectUnloadDelayMs(): number {
+  const raw = usePreferencesStore.getState().preferences.projectUnloadDelaySeconds;
+  const seconds = typeof raw === 'number' && Number.isFinite(raw) ? raw : DEFAULT_PROJECT_UNLOAD_DELAY_SECONDS;
+  return Math.min(Math.max(0, seconds), MAX_PROJECT_UNLOAD_DELAY_SECONDS) * 1000;
 }
 
 const defaultPreferences: Preferences = {
@@ -32,6 +45,7 @@ const defaultPreferences: Preferences = {
   customAspectRatios: [],
   canvasResolution: DEFAULT_CANVAS_RESOLUTION,
   snapGuideVisibility: { canvas: false, margin: false, grid: false },
+  projectUnloadDelaySeconds: DEFAULT_PROJECT_UNLOAD_DELAY_SECONDS,
 };
 
 export const usePreferencesStore = create<PreferencesState>((set, get) => ({
@@ -53,6 +67,8 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
           ...defaultPreferences.snapGuideVisibility,
           ...(prefs.snapGuideVisibility || {}),
         },
+        projectUnloadDelaySeconds:
+          prefs.projectUnloadDelaySeconds ?? defaultPreferences.projectUnloadDelaySeconds,
       };
       set({ preferences: merged, isLoading: false });
       applyTheme(merged.theme);
@@ -124,6 +140,18 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
     const newPrefs = { ...get().preferences, keyboardShortcuts: overrides };
     set({ preferences: newPrefs });
     useShortcutsStore.getState().setOverrides(overrides);
+    try {
+      await savePreferences(newPrefs);
+    } catch (error) {
+      console.error('Failed to save preferences:', error);
+    }
+  },
+
+  setProjectUnloadDelaySeconds: async (seconds) => {
+    if (!Number.isFinite(seconds)) return;
+    const clamped = Math.min(Math.max(0, Math.round(seconds)), MAX_PROJECT_UNLOAD_DELAY_SECONDS);
+    const newPrefs = { ...get().preferences, projectUnloadDelaySeconds: clamped };
+    set({ preferences: newPrefs });
     try {
       await savePreferences(newPrefs);
     } catch (error) {

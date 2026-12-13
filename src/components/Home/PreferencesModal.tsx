@@ -1,5 +1,10 @@
+import { useEffect, useState } from 'react';
 import { Modal, Button } from '../common';
-import { usePreferencesStore } from '../../stores/preferencesStore';
+import {
+  usePreferencesStore,
+  DEFAULT_PROJECT_UNLOAD_DELAY_SECONDS,
+  MAX_PROJECT_UNLOAD_DELAY_SECONDS,
+} from '../../stores/preferencesStore';
 import { CANVAS_RESOLUTIONS } from '../../constants/canvasResolutions';
 import clsx from 'clsx';
 
@@ -10,7 +15,22 @@ interface PreferencesModalProps {
 }
 
 export function PreferencesModal({ isOpen, onClose, onOpenShortcuts }: PreferencesModalProps) {
-  const { preferences, setTheme, setCanvasResolution } = usePreferencesStore();
+  const { preferences, setTheme, setCanvasResolution, setProjectUnloadDelaySeconds } =
+    usePreferencesStore();
+
+  // Draft text so the field can be cleared/edited freely; committed on blur
+  // or Enter, and reverted if it isn't a usable number.
+  const savedDelay = preferences.projectUnloadDelaySeconds ?? DEFAULT_PROJECT_UNLOAD_DELAY_SECONDS;
+  const [delayDraft, setDelayDraft] = useState(String(savedDelay));
+  useEffect(() => setDelayDraft(String(savedDelay)), [savedDelay, isOpen]);
+  const commitDelay = () => {
+    const parsed = Number(delayDraft);
+    if (delayDraft.trim() === '' || !Number.isFinite(parsed) || parsed < 0) {
+      setDelayDraft(String(savedDelay));
+      return;
+    }
+    void setProjectUnloadDelaySeconds(parsed);
+  };
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Preferences" size="sm">
@@ -85,6 +105,37 @@ export function PreferencesModal({ isOpen, onClose, onOpenShortcuts }: Preferenc
           <p className="text-xs text-theme-text-muted">
             Resolution photos are rendered at on the canvas. Higher is sharper when zoomed in
             but uses more memory; "Full" draws photos un-rasterized. Does not affect export quality.
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <label
+            htmlFor="project-unload-delay"
+            className="block text-sm font-medium text-theme-text-secondary"
+          >
+            Keep projects in memory
+          </label>
+          <div className="flex items-center gap-2">
+            <input
+              id="project-unload-delay"
+              type="number"
+              min={0}
+              max={MAX_PROJECT_UNLOAD_DELAY_SECONDS}
+              step={1}
+              value={delayDraft}
+              onChange={(e) => setDelayDraft(e.target.value)}
+              onBlur={commitDelay}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+              }}
+              className="w-24 px-3 py-2 rounded-md border border-theme-border bg-theme-bg-tertiary text-sm text-theme-text hover:border-theme-border-hover focus:border-blue-500 focus:outline-none transition-colors"
+            />
+            <span className="text-sm text-theme-text-secondary">seconds after leaving</span>
+          </div>
+          <p className="text-xs text-theme-text-muted">
+            A project you switch away from stays loaded this long, so switching back is instant.
+            0 unloads it right away. Projects with an export still running stay loaded until it
+            finishes.
           </p>
         </div>
 

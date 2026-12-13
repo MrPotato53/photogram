@@ -1,6 +1,43 @@
 import clsx from 'clsx';
 import { useTabsStore } from '../stores/tabsStore';
+import { useTaskStore, isTaskActive } from '../stores/taskStore';
 import type { Tab } from '../types';
+
+const RING_RADIUS = 5;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+/**
+ * Progress ring on a project tab while one of its exports runs — visible
+ * from any tab, so you can leave a project and still see it working.
+ */
+function TabTaskIndicator({ projectId }: { projectId: string }) {
+  const progress = useTaskStore((s) => {
+    const active = s.tasks.filter((t) => t.projectId === projectId && isTaskActive(t));
+    if (active.length === 0) return null;
+    const done = active.reduce((sum, t) => sum + t.current, 0);
+    const total = active.reduce((sum, t) => sum + t.total, 0);
+    return total > 0 ? done / total : 0;
+  });
+  if (progress === null) return null;
+
+  return (
+    <svg className="w-3.5 h-3.5 -rotate-90 shrink-0" viewBox="0 0 14 14" aria-label="Export in progress">
+      <title>{`Exporting — ${Math.round(progress * 100)}%`}</title>
+      <circle cx="7" cy="7" r={RING_RADIUS} fill="none" strokeWidth="2" className="stroke-theme-bg-tertiary" />
+      <circle
+        cx="7"
+        cy="7"
+        r={RING_RADIUS}
+        fill="none"
+        strokeWidth="2"
+        className="stroke-blue-500 transition-all duration-150"
+        strokeDasharray={RING_CIRCUMFERENCE}
+        strokeDashoffset={RING_CIRCUMFERENCE * (1 - progress)}
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
 
 export function TabBar() {
   const { tabs, activeTabId, setActiveTab, closeTab } = useTabsStore();
@@ -60,6 +97,7 @@ function TabItem({ tab, isActive, onClick, onClose }: TabItemProps) {
         </svg>
       ) : (
         <>
+          {tab.projectId && <TabTaskIndicator projectId={tab.projectId} />}
           <span className="text-sm truncate max-w-[150px]">{tab.projectName}</span>
           {onClose && (
             <button

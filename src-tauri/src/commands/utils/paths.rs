@@ -43,3 +43,15 @@ pub fn get_templates_path(app: &AppHandle) -> PathBuf {
         .join("templates.json")
 }
 
+
+/// Where a project's home-screen thumbnail lives. One file per project,
+/// always at this path — so the FILE is the source of truth for whether a
+/// thumbnail exists, not the `thumbnail` field in the project JSON (which the
+/// frontend can hold a stale copy of and write back).
+pub fn get_project_thumbnail_path(app: &AppHandle, project_id: &str) -> PathBuf {
+    app.path()
+        .app_data_dir()
+        .expect("Failed to get app data dir")
+        .join("project_thumbnails")
+        .join(format!("{}.jpg", project_id))
+}

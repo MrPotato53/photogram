@@ -7,6 +7,7 @@ import {
   renameProject as apiRenameProject,
   importMediaFiles,
 } from '../services/tauri';
+import { discardParkedSession, updateParkedProjects } from '../services/projectSessions';
 
 interface ProjectsState {
   projects: ProjectSummary[];
@@ -21,6 +22,8 @@ interface ProjectsState {
   ) => Promise<string | null>;
   deleteProject: (id: string) => Promise<void>;
   renameProject: (id: string, newName: string) => Promise<void>;
+  /** A background thumbnail save finished — show it without a reload. */
+  setProjectThumbnail: (id: string, path: string, version: number) => void;
 }
 
 export const useProjectsStore = create<ProjectsState>((set, get) => ({
@@ -62,6 +65,8 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
   deleteProject: async (id) => {
     try {
       await apiDeleteProject(id);
+      // Don't let a copy held in memory outlive the project.
+      discardParkedSession(id);
       set((state) => ({
         projects: state.projects.filter((p) => p.id !== id),
       }));
@@ -71,9 +76,20 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
     }
   },
 
+  setProjectThumbnail: (id, path, version) => {
+    set((state) => ({
+      projects: state.projects.map((p) =>
+        p.id === id ? { ...p, thumbnail: path, thumbnailVersion: version } : p
+      ),
+    }));
+  },
+
   renameProject: async (id, newName) => {
     try {
       await apiRenameProject(id, newName);
+      // A parked copy still has the old name; reopening it would restore —
+      // and the next save would write back — the name just replaced.
+      updateParkedProjects((p) => (p.id === id ? { ...p, name: newName } : p));
       set((state) => ({
         projects: state.projects.map((p) =>
           p.id === id ? { ...p, name: newName } : p
