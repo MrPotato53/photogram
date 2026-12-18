@@ -5,125 +5,19 @@ import { useElementStore } from '../../stores/elementStore';
 import { usePanelStore } from '../../stores/panelStore';
 import { useCropStore } from '../../stores/cropStore';
 import { useSnapStore, type SnapSettings, type SnapSettingsUpdate, type GuideType } from '../../stores/snapStore';
-import { FULL_CROP, getCropWindow, hasCrop } from '../../utils/photoFraming';
+import { getCropWindow } from '../../utils/photoFraming';
+import { transformAboutCenter } from '../../utils/elementGeometry';
+import { canResetCrop, resetCrop, toggleFlip } from '../../services/elementActions';
+import { NumberInput } from '../common/NumberInput';
+import {
+  CropIcon,
+  FlipHorizontalIcon,
+  FlipVerticalIcon,
+  MagnetIcon,
+  ResetCropIcon,
+} from '../common/icons';
+import type { Element } from '../../types';
 import { DESIGN_HEIGHT, getSlideWidth } from '../../utils/designConstants';
-
-// Reusable number input with visible spinner arrows
-interface NumberInputProps {
-  value: number;
-  onChange: (value: number) => void;
-  onDoubleClick?: () => void;
-  min?: number;
-  max?: number;
-  step?: number;
-  disabled?: boolean;
-  suffix?: string;
-  className?: string;
-  title?: string;
-}
-
-function NumberInput({
-  value,
-  onChange,
-  onDoubleClick,
-  min,
-  max,
-  step = 1,
-  disabled = false,
-  suffix,
-  className = '',
-  title,
-}: NumberInputProps) {
-  const [localValue, setLocalValue] = useState(value.toString());
-
-  useEffect(() => {
-    setLocalValue(value.toString());
-  }, [value]);
-
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setLocalValue(e.target.value);
-  };
-
-  const handleBlur = () => {
-    const parsed = parseFloat(localValue);
-    if (!isNaN(parsed)) {
-      let clamped = parsed;
-      if (min !== undefined) clamped = Math.max(min, clamped);
-      if (max !== undefined) clamped = Math.min(max, clamped);
-      onChange(clamped);
-      setLocalValue(clamped.toString());
-    } else {
-      setLocalValue(value.toString());
-    }
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      (e.target as HTMLInputElement).blur();
-    }
-  };
-
-  const increment = () => {
-    const newVal = value + step;
-    if (max === undefined || newVal <= max) {
-      onChange(newVal);
-    }
-  };
-
-  const decrement = () => {
-    const newVal = value - step;
-    if (min === undefined || newVal >= min) {
-      onChange(newVal);
-    }
-  };
-
-  return (
-    <div
-      className={clsx(
-        'flex items-center bg-theme-bg border border-theme-border rounded overflow-hidden',
-        disabled && 'opacity-50',
-        className
-      )}
-      title={title}
-    >
-      <input
-        type="text"
-        value={localValue}
-        onChange={handleChange}
-        onBlur={handleBlur}
-        onKeyDown={handleKeyDown}
-        onDoubleClick={onDoubleClick}
-        disabled={disabled}
-        className="w-full px-1.5 py-0.5 text-xs bg-transparent text-theme-text focus:outline-none text-center"
-      />
-      {suffix && (
-        <span className="text-xs text-theme-text-muted pr-1">{suffix}</span>
-      )}
-      <div className="flex flex-col border-l border-theme-border">
-        <button
-          onClick={increment}
-          disabled={disabled}
-          className="px-1 py-0 hover:bg-theme-bg-tertiary text-theme-text-muted hover:text-theme-text disabled:hover:bg-transparent disabled:hover:text-theme-text-muted"
-          tabIndex={-1}
-        >
-          <svg className="w-2.5 h-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 15l7-7 7 7" />
-          </svg>
-        </button>
-        <button
-          onClick={decrement}
-          disabled={disabled}
-          className="px-1 py-0 hover:bg-theme-bg-tertiary text-theme-text-muted hover:text-theme-text disabled:hover:bg-transparent disabled:hover:text-theme-text-muted border-t border-theme-border"
-          tabIndex={-1}
-        >
-          <svg className="w-2.5 h-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-          </svg>
-        </button>
-      </div>
-    </div>
-  );
-}
 
 // Toolbar icon button
 interface IconButtonProps {
@@ -391,6 +285,7 @@ export function EditBar() {
   const project = useProjectStore((s) => s.project);
   const selectedElementId = useElementStore((s) => s.selectedElementId);
   const updateElement = useElementStore((s) => s.updateElement);
+  const updateElementLocal = useElementStore((s) => s.updateElementLocal);
   const editBarOpen = usePanelStore((s) => s.panels.editBar.isOpen);
   const togglePanel = usePanelStore((s) => s.togglePanel);
   const cropModeElementId = useCropStore((s) => s.cropModeElementId);
@@ -455,17 +350,21 @@ export function EditBar() {
     return Math.round(selectedElement.rotation ?? 0);
   };
 
-  // Handlers
-  const handleFlipHorizontal = () => {
-    if (!selectedElement) return;
-    const currentFlipX = selectedElement.flipX ?? false;
-    updateElement(selectedElement.id, { flipX: !currentFlipX });
-  };
-
-  const handleFlipVertical = () => {
-    if (!selectedElement) return;
-    const currentFlipY = selectedElement.flipY ?? false;
-    updateElement(selectedElement.id, { flipY: !currentFlipY });
+  /**
+   * Apply an edit to the selected element. Live scrub updates skip history;
+   * the settled value (typed, spinner, end of drag) records one undo step.
+   */
+  const applyToSelected = (
+    build: (el: Element) => Partial<Element> | null,
+    phase: 'live' | 'commit' = 'commit'
+  ) => {
+    // Read fresh state: during a scrub the store moves ahead of this render.
+    const el = useProjectStore.getState().project?.elements.find((e) => e.id === selectedElementId);
+    if (!el) return;
+    const updates = build(el);
+    if (!updates) return;
+    if (phase === 'live') updateElementLocal(el.id, updates);
+    else void updateElement(el.id, updates);
   };
 
   const handleCrop = () => {
@@ -474,133 +373,35 @@ export function EditBar() {
     enterCropMode(selectedElement.id);
   };
 
-  const handleResetCrop = () => {
-    if (!selectedElement) return;
-    updateElement(selectedElement.id, { ...FULL_CROP });
-  };
-
-  /**
-   * Compute the world-space center of an element, accounting for
-   * rotation and flip offsets (Konva rotates around (x, y)).
-   */
-  const getWorldCenter = (
-    x: number, y: number, w: number, h: number, rot: number,
-    flipX: boolean, flipY: boolean,
-  ) => {
-    const offX = flipX ? w : 0;
-    const offY = flipY ? h : 0;
-    const lcx = -offX + w / 2;
-    const lcy = -offY + h / 2;
-    const rad = (rot * Math.PI) / 180;
-    const cos = Math.cos(rad);
-    const sin = Math.sin(rad);
-    return {
-      cx: x + lcx * cos - lcy * sin,
-      cy: y + lcx * sin + lcy * cos,
-    };
-  };
-
-  /**
-   * Solve for (x, y) so that the world center stays at (cx, cy)
-   * given new dimensions, rotation, and flip.
-   */
-  const solvePositionForCenter = (
-    cx: number, cy: number, w: number, h: number, rot: number,
-    flipX: boolean, flipY: boolean,
-  ) => {
-    const offX = flipX ? w : 0;
-    const offY = flipY ? h : 0;
-    const lcx = -offX + w / 2;
-    const lcy = -offY + h / 2;
-    const rad = (rot * Math.PI) / 180;
-    const cos = Math.cos(rad);
-    const sin = Math.sin(rad);
-    return {
-      x: cx - (lcx * cos - lcy * sin),
-      y: cy - (lcx * sin + lcy * cos),
-    };
-  };
-
-  const handleScaleChange = (percent: number) => {
-    if (!selectedElement || !selectedMedia) return;
+  /** Frame size for `percent` of the fit-to-canvas size, keeping the crop. */
+  const scaleUpdates = (el: Element, percent: number) => {
+    const fitSize = getFitSize();
+    const { cropWidth, cropHeight } = getCropWindow(el);
     const scale = percent / 100;
-    const fitSize = getFitSize();
-    const { cropWidth, cropHeight } = getCropWindow(selectedElement);
-    const newWidth = fitSize.width * scale * cropWidth;
-    const newHeight = fitSize.height * scale * cropHeight;
-
-    const rot = selectedElement.rotation ?? 0;
-    const fX = selectedElement.flipX ?? false;
-    const fY = selectedElement.flipY ?? false;
-    const { cx, cy } = getWorldCenter(
-      selectedElement.x, selectedElement.y,
-      selectedElement.width, selectedElement.height, rot, fX, fY,
-    );
-    const { x, y } = solvePositionForCenter(cx, cy, newWidth, newHeight, rot, fX, fY);
-    updateElement(selectedElement.id, { width: newWidth, height: newHeight, x, y });
+    return transformAboutCenter(el, {
+      width: fitSize.width * scale * cropWidth,
+      height: fitSize.height * scale * cropHeight,
+    });
   };
 
-  const handleRotationChange = (degrees: number) => {
-    if (!selectedElement) return;
-    const normalized = ((degrees % 360) + 360) % 360;
+  const handleScale = (phase: 'live' | 'commit') => (percent: number) =>
+    applyToSelected((el) => (selectedMedia ? scaleUpdates(el, percent) : null), phase);
 
-    const fX = selectedElement.flipX ?? false;
-    const fY = selectedElement.flipY ?? false;
-    const { cx, cy } = getWorldCenter(
-      selectedElement.x, selectedElement.y,
-      selectedElement.width, selectedElement.height,
-      selectedElement.rotation ?? 0, fX, fY,
+  // Any number of degrees is accepted (typed −10, scrubbed past 360) and
+  // wrapped into 0–359.
+  const handleRotation = (phase: 'live' | 'commit') => (degrees: number) =>
+    applyToSelected(
+      (el) => transformAboutCenter(el, { rotation: ((degrees % 360) + 360) % 360 }),
+      phase
     );
-    const { x, y } = solvePositionForCenter(
-      cx, cy, selectedElement.width, selectedElement.height, normalized, fX, fY,
-    );
-    updateElement(selectedElement.id, { rotation: normalized, x, y });
-  };
 
-  const handlePositionXChange = (x: number) => {
-    if (!selectedElement) return;
-    updateElement(selectedElement.id, { x });
-  };
+  const handlePosition = (axis: 'x' | 'y', phase: 'live' | 'commit') => (v: number) =>
+    applyToSelected(() => ({ [axis]: v }), phase);
 
-  const handlePositionYChange = (y: number) => {
-    if (!selectedElement) return;
-    updateElement(selectedElement.id, { y });
-  };
+  const handleResetScale = () => handleScale('commit')(100);
+  const handleResetRotation = () => handleRotation('commit')(0);
 
-  const handleResetScale = () => {
-    if (!selectedElement || !selectedMedia) return;
-    const fitSize = getFitSize();
-    const { cropWidth, cropHeight } = getCropWindow(selectedElement);
-    const newWidth = fitSize.width * cropWidth;
-    const newHeight = fitSize.height * cropHeight;
-
-    const rot = selectedElement.rotation ?? 0;
-    const fX = selectedElement.flipX ?? false;
-    const fY = selectedElement.flipY ?? false;
-    const { cx, cy } = getWorldCenter(
-      selectedElement.x, selectedElement.y,
-      selectedElement.width, selectedElement.height, rot, fX, fY,
-    );
-    const { x, y } = solvePositionForCenter(cx, cy, newWidth, newHeight, rot, fX, fY);
-    updateElement(selectedElement.id, { width: newWidth, height: newHeight, x, y });
-  };
-
-  const handleResetRotation = () => {
-    if (!selectedElement) return;
-    const fX = selectedElement.flipX ?? false;
-    const fY = selectedElement.flipY ?? false;
-    const { cx, cy } = getWorldCenter(
-      selectedElement.x, selectedElement.y,
-      selectedElement.width, selectedElement.height,
-      selectedElement.rotation ?? 0, fX, fY,
-    );
-    const { x, y } = solvePositionForCenter(
-      cx, cy, selectedElement.width, selectedElement.height, 0, fX, fY,
-    );
-    updateElement(selectedElement.id, { rotation: 0, x, y });
-  };
-
-  const isCropped = !!selectedElement && hasCrop(selectedElement);
+  const isCropResettable = !!selectedElement && canResetCrop(selectedElement);
 
   if (!editBarOpen) {
     return (
@@ -638,24 +439,16 @@ export function EditBar() {
         {/* Flip buttons */}
         <div className="flex items-center gap-0.5">
           <IconButton
-            icon={
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M16 17H4m0 0l4-4m-4 4l4 4m4-12h12m0 0l-4 4m4-4l-4-4" />
-              </svg>
-            }
+            icon={<FlipHorizontalIcon />}
             label="Flip Horizontal"
-            onClick={handleFlipHorizontal}
+            onClick={() => selectedElement && toggleFlip(selectedElement.id, 'x')}
             disabled={!isElementSelected || isCropping}
             active={selectedElement?.flipX}
           />
           <IconButton
-            icon={
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4" />
-              </svg>
-            }
+            icon={<FlipVerticalIcon />}
             label="Flip Vertical"
-            onClick={handleFlipVertical}
+            onClick={() => selectedElement && toggleFlip(selectedElement.id, 'y')}
             disabled={!isElementSelected || isCropping}
             active={selectedElement?.flipY}
           />
@@ -667,25 +460,17 @@ export function EditBar() {
         {/* Crop buttons */}
         <div className="flex items-center gap-0.5">
           <IconButton
-            icon={
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 7V3m0 4H3m4 0h10v10m4-4v4m0 0h4m-4 0H7" />
-              </svg>
-            }
-            label="Crop"
+            icon={<CropIcon />}
+            label="Crop (C)"
             onClick={handleCrop}
             disabled={!isElementSelected || selectedElement?.type !== 'photo'}
             active={isCropping}
           />
           <IconButton
-            icon={
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-              </svg>
-            }
+            icon={<ResetCropIcon />}
             label="Reset Crop"
-            onClick={handleResetCrop}
-            disabled={!isElementSelected || !isCropped || isCropping}
+            onClick={() => selectedElement && resetCrop(selectedElement.id)}
+            disabled={!isCropResettable || isCropping}
           />
         </div>
 
@@ -699,10 +484,11 @@ export function EditBar() {
             <span className="text-xs text-theme-text-muted">X:</span>
             <NumberInput
               value={Math.round(selectedElement?.x ?? 0)}
-              onChange={handlePositionXChange}
+              onChange={handlePosition('x', 'commit')}
+              onScrub={handlePosition('x', 'live')}
               disabled={!isElementSelected || isCropping}
               className="w-16"
-              title="X Position"
+              title="X Position (drag to adjust, Shift = fine)"
             />
           </div>
 
@@ -711,10 +497,11 @@ export function EditBar() {
             <span className="text-xs text-theme-text-muted">Y:</span>
             <NumberInput
               value={Math.round(selectedElement?.y ?? 0)}
-              onChange={handlePositionYChange}
+              onChange={handlePosition('y', 'commit')}
+              onScrub={handlePosition('y', 'live')}
               disabled={!isElementSelected || isCropping}
               className="w-16"
-              title="Y Position"
+              title="Y Position (drag to adjust, Shift = fine)"
             />
           </div>
 
@@ -723,7 +510,9 @@ export function EditBar() {
             <span className="text-xs text-theme-text-muted">Scale:</span>
             <NumberInput
               value={getScalePercent()}
-              onChange={handleScaleChange}
+              onChange={handleScale('commit')}
+              onScrub={handleScale('live')}
+              scrubRate={0.5}
               onDoubleClick={handleResetScale}
               min={1}
               max={500}
@@ -731,7 +520,7 @@ export function EditBar() {
               disabled={!isElementSelected || isCropping}
               suffix="%"
               className="w-20"
-              title="Scale (double-click to reset to 100%)"
+              title="Scale (drag to adjust, Shift = fine; double-click to reset to 100%)"
             />
           </div>
 
@@ -740,15 +529,15 @@ export function EditBar() {
             <span className="text-xs text-theme-text-muted">Rotation:</span>
             <NumberInput
               value={getRotation()}
-              onChange={handleRotationChange}
+              onChange={handleRotation('commit')}
+              onScrub={handleRotation('live')}
               onDoubleClick={handleResetRotation}
-              min={0}
-              max={359}
               step={15}
+              scrubRate={0.5}
               disabled={!isElementSelected || isCropping}
               suffix="°"
               className="w-20"
-              title="Rotation (double-click to reset)"
+              title="Rotation (drag to adjust, Shift = fine; double-click to reset)"
             />
           </div>
         </div>
@@ -769,10 +558,7 @@ export function EditBar() {
               )}
               title="Toggle snapping"
             >
-              {/* Magnet icon */}
-              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M6 3v6a6 6 0 0012 0V3M6 3H3v6a9 9 0 0018 0V3h-3M6 3h12" />
-              </svg>
+              <MagnetIcon className="w-3.5 h-3.5" />
               <span>Snap</span>
             </button>
             <button

@@ -409,8 +409,9 @@ export function MediaPoolPanel() {
   const zoomLevel = usePanelStore((s) => s.mediaPoolZoom);
   const setZoomLevel = usePanelStore((s) => s.setMediaPoolZoom);
 
-  // Native aspect ratio display toggle
-  const [showNativeAspectRatio, setShowNativeAspectRatio] = useState(false);
+  // Native aspect ratio display toggle — in the panel store, like the zoom
+  const showNativeAspectRatio = usePanelStore((s) => s.mediaPoolNativeAspect);
+  const toggleNativeAspectRatio = usePanelStore((s) => s.toggleMediaPoolNativeAspect);
 
   // Calculate thumbnail size based on zoom level
   const thumbnailSize = Math.round(BASE_THUMBNAIL_SIZE * zoomLevel);
@@ -973,7 +974,7 @@ export function MediaPoolPanel() {
 
             {/* Aspect ratio toggle */}
             <button
-              onClick={() => setShowNativeAspectRatio((v) => !v)}
+              onClick={toggleNativeAspectRatio}
               className={clsx(
                 'p-1 rounded transition-colors',
                 showNativeAspectRatio

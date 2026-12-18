@@ -1,0 +1,83 @@
+/**
+ * Toolbar icons, drawn after the Lucide set (ISC licence) so they read as the
+ * conventional glyphs people know from other editors: the two-L crop marks,
+ * a mirrored pair of triangles for flip, a counter-clockwise arrow for reset.
+ */
+
+interface IconProps {
+  className?: string;
+}
+
+function Icon({ className = 'w-4 h-4', children }: IconProps & { children: React.ReactNode }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {children}
+    </svg>
+  );
+}
+
+export function CropIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M6 2v14a2 2 0 0 0 2 2h14" />
+      <path d="M18 22V8a2 2 0 0 0-2-2H2" />
+    </Icon>
+  );
+}
+
+/** Crop marks with a reset arrow tucked into the open corner. */
+export function ResetCropIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M6 2v14a2 2 0 0 0 2 2h5" />
+      <path d="M18 11V8a2 2 0 0 0-2-2H2" />
+      <path d="M22 19a3.5 3.5 0 1 1-1-2.5" />
+      <path d="M21.5 14v2.6h-2.6" />
+    </Icon>
+  );
+}
+
+export function FlipHorizontalIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="m3 7 5 5-5 5V7" />
+      <path d="m21 7-5 5 5 5V7" />
+      <path d="M12 20v2" />
+      <path d="M12 14v2" />
+      <path d="M12 8v2" />
+      <path d="M12 2v2" />
+    </Icon>
+  );
+}
+
+export function FlipVerticalIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="m17 3-5 5-5-5h10" />
+      <path d="m17 21-5-5-5 5h10" />
+      <path d="M4 12H2" />
+      <path d="M10 12H8" />
+      <path d="M16 12h-2" />
+      <path d="M22 12h-2" />
+    </Icon>
+  );
+}
+
+export function MagnetIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="m6 15-4-4 6.75-6.77a7.79 7.79 0 0 1 11 11L13 22l-4-4 6.39-6.36a2.14 2.14 0 0 0-3-3L6 15" />
+      <path d="m5 8 4 4" />
+      <path d="m12 15 4 4" />
+    </Icon>
+  );
+}

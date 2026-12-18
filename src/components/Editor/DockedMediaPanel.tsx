@@ -3,7 +3,11 @@ import clsx from 'clsx';
 import { usePanelStore } from '../../stores/panelStore';
 
 const MIN_WIDTH = 200;
-const MAX_WIDTH = 500;
+// Wide enough for two thumbnails side by side at the media pool's 500% max
+// zoom: 2 × 400px tiles + 8px gap + 8px grid padding (p-1) + 24px panel
+// padding (p-3) + 1px border, plus room for a non-overlay scrollbar.
+const SCROLLBAR_ALLOWANCE = 16;
+const MAX_WIDTH = 2 * 400 + 8 + 8 + 24 + 1 + SCROLLBAR_ALLOWANCE;
 
 interface DockedMediaPanelProps {
   children: ReactNode;

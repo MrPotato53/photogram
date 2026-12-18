@@ -18,17 +18,28 @@ import { updateProject } from '../../services/tauri';
 import { calculateSnapLines, findSnap, findTransformSnap, guidesEqual, type SnapLines } from '../../utils/snapping';
 import { getRotatedBounds } from '../../utils/coordinates';
 import {
-  FULL_CROP,
   cropForFrame,
   getCropWindow,
   getFullImageRect,
-  hasCrop,
 } from '../../utils/photoFraming';
 import { buildPhotoPayload, emptyFramePayload } from '../../utils/photoTransfer';
 import { useEditorHistory } from '../../hooks/useEditorHistory';
 import { useGestureStore } from '../../stores/gestureStore';
 import { CropOverlay } from './CropOverlay';
-import { ContextMenu, ContextMenuItem } from '../common/ContextMenu';
+import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from '../common/ContextMenu';
+import {
+  canResetCrop,
+  centerOnSlide,
+  isAspectDistorted,
+  resetAspectRatio,
+  resetCrop,
+  toggleFlip,
+} from '../../services/elementActions';
+import { REGISTRY_BY_ID } from '../../utils/keyboardShortcuts/registry';
+import { formatKeystroke } from '../../utils/keyboardShortcuts/keystroke';
+
+/** Display form of a canvas shortcut's binding, for menu hints. */
+const shortcutHint = (id: string): string => formatKeystroke(REGISTRY_BY_ID[id]?.defaultBinding ?? '');
 import { CanvasSlideIndicators } from './CanvasSlideIndicators';
 import { CanvasZoomControls } from './CanvasZoomControls';
 import { CanvasCropToolbar } from './CanvasCropToolbar';
@@ -1485,33 +1496,22 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
     }
   }, [scale, selectElement, designSize.width, numSlides, currentSlideIndex, cropModeElementId]);
 
-  const handleFlipHorizontal = () => {
-    if (!contextMenu.elementId) return;
-    const element = elementMap.get(contextMenu.elementId!);
-    if (!element) return;
-    updateElement(contextMenu.elementId, { flipX: !element.flipX });
-    setContextMenu({ ...contextMenu, isOpen: false });
+  const closeContextMenu = () => setContextMenu((m) => ({ ...m, isOpen: false }));
+
+  /** Run a shared element command on the right-clicked element, then close. */
+  const runOnMenuElement = (action: (elementId: string) => void) => () => {
+    if (contextMenu.elementId) action(contextMenu.elementId);
+    closeContextMenu();
   };
 
-  const handleFlipVertical = () => {
-    if (!contextMenu.elementId) return;
-    const element = elementMap.get(contextMenu.elementId!);
-    if (!element) return;
-    updateElement(contextMenu.elementId, { flipY: !element.flipY });
-    setContextMenu({ ...contextMenu, isOpen: false });
-  };
-
-  const handleCenterOnCanvas = () => {
-    if (!contextMenu.elementId) return;
-    const element = elementMap.get(contextMenu.elementId!);
-    if (!element) return;
-    // Center on current slide
-    const slideOffsetX = currentSlideIndex * designSize.width;
-    const centerX = slideOffsetX + (designSize.width - element.width) / 2;
-    const centerY = (designSize.height - element.height) / 2;
-    updateElement(contextMenu.elementId, { x: centerX, y: centerY });
-    setContextMenu({ ...contextMenu, isOpen: false });
-  };
+  const handleFlipHorizontal = runOnMenuElement((id) => toggleFlip(id, 'x'));
+  const handleFlipVertical = runOnMenuElement((id) => toggleFlip(id, 'y'));
+  const handleCenterOnSlide = runOnMenuElement((id) => centerOnSlide(id, designSize, numSlides));
+  const handleResetCrop = runOnMenuElement(resetCrop);
+  const handleResetAspectRatio = runOnMenuElement(resetAspectRatio);
+  const handleDuplicateFromMenu = runOnMenuElement(() => void duplicateSelectedElement());
+  const handleBringForward = runOnMenuElement((id) => void moveLayerForward(id));
+  const handleSendBackward = runOnMenuElement((id) => void moveLayerBackward(id));
 
   const handleSendToFront = () => {
     if (!contextMenu.elementId) return;
@@ -1534,68 +1534,6 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   const handleDeleteFromMenu = () => {
     if (!contextMenu.elementId) return;
     removeElement(contextMenu.elementId);
-    setContextMenu({ ...contextMenu, isOpen: false });
-  };
-
-  const handleResetCrop = () => {
-    if (!contextMenu.elementId) return;
-    const element = elementMap.get(contextMenu.elementId!);
-    if (!element) return;
-
-    const hasContentRotation = (element.contentRotation ?? 0) !== 0;
-    if (!hasCrop(element) && !hasContentRotation) {
-      setContextMenu({ ...contextMenu, isOpen: false });
-      return;
-    }
-
-    // Grow the frame out to the whole image so the visible content stays
-    // exactly where it is — only the hidden parts come back.
-    const full = getFullImageRect(element);
-
-    updateElement(contextMenu.elementId, {
-      ...FULL_CROP,
-      x: full.x,
-      y: full.y,
-      width: full.width,
-      height: full.height,
-      contentRotation: 0,
-    });
-    setContextMenu({ ...contextMenu, isOpen: false });
-  };
-
-  const handleResetAspectRatio = () => {
-    if (!contextMenu.elementId) return;
-    const element = elementMap.get(contextMenu.elementId!);
-    if (!element) return;
-
-    const loadedImage = loadedImages.get(element.id);
-    if (!loadedImage) return;
-
-    // Calculate the target aspect ratio based on the visible (cropped) region
-    // Crop values are normalized (0-1). When no crop: cropWidth=1, cropHeight=1
-    const cropW = element.cropWidth ?? 1;
-    const cropH = element.cropHeight ?? 1;
-
-    // The visible area's dimensions (accounting for crop)
-    const visibleWidth = cropW * loadedImage.naturalWidth;
-    const visibleHeight = cropH * loadedImage.naturalHeight;
-    const targetRatio = visibleWidth / visibleHeight;
-
-    const currentArea = element.width * element.height;
-    const newHeight = Math.sqrt(currentArea / targetRatio);
-    const newWidth = newHeight * targetRatio;
-
-    const centerX = element.x + element.width / 2;
-    const centerY = element.y + element.height / 2;
-    const newX = centerX - newWidth / 2;
-    const newY = centerY - newHeight / 2;
-
-    updateElement(contextMenu.elementId, {
-      x: newX,
-      y: newY,
-      width: newWidth,
-      height: newHeight,
-    });
     setContextMenu({ ...contextMenu, isOpen: false });
   };
 
@@ -2249,46 +2187,60 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
       >
         {contextMenu.elementId ? (
           <>
+            <ContextMenuItem onClick={handleCopyElement} shortcut={shortcutHint('canvas.copy')}>
+              Copy
+            </ContextMenuItem>
+            {hasClipboardData() && (
+              <ContextMenuItem onClick={handlePasteAtCursor} shortcut={shortcutHint('canvas.paste')}>
+                Paste
+              </ContextMenuItem>
+            )}
+            <ContextMenuItem onClick={handleDuplicateFromMenu} shortcut={shortcutHint('canvas.duplicate')}>
+              Duplicate
+            </ContextMenuItem>
+            <ContextMenuItem onClick={handleCreateFrame}>
+              Duplicate as Empty Frame
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+            {contextMenuElement?.type === 'photo' && (
+              <ContextMenuItem onClick={handleCropFromMenu} shortcut={shortcutHint('canvas.enterCrop')}>
+                Crop
+              </ContextMenuItem>
+            )}
+            {contextMenuElement && canResetCrop(contextMenuElement) && (
+              <ContextMenuItem onClick={handleResetCrop}>
+                Reset Crop
+              </ContextMenuItem>
+            )}
+            {contextMenuElement?.type === 'photo' && isAspectDistorted(contextMenuElement) && (
+              <ContextMenuItem onClick={handleResetAspectRatio}>
+                Reset Aspect Ratio
+              </ContextMenuItem>
+            )}
             <ContextMenuItem onClick={handleFlipHorizontal}>
               Flip Horizontal
             </ContextMenuItem>
             <ContextMenuItem onClick={handleFlipVertical}>
               Flip Vertical
             </ContextMenuItem>
-            {contextMenuElement?.type === 'photo' && (
-              <ContextMenuItem onClick={handleCropFromMenu}>
-                Crop
-              </ContextMenuItem>
-            )}
-            <ContextMenuItem onClick={handleCopyElement}>
-              Copy
+            <ContextMenuItem onClick={handleCenterOnSlide}>
+              Center on Slide
             </ContextMenuItem>
-            <ContextMenuItem onClick={handlePasteAtCursor}>
-              Paste
+            <ContextMenuSeparator />
+            <ContextMenuItem onClick={handleSendToFront} shortcut={shortcutHint('canvas.bringToFront')}>
+              Bring to Front
             </ContextMenuItem>
-            {contextMenuElement?.type === 'photo' && (
-              <>
-                <ContextMenuItem onClick={handleResetCrop}>
-                  Reset Crop
-                </ContextMenuItem>
-                <ContextMenuItem onClick={handleResetAspectRatio}>
-                  Reset Aspect Ratio
-                </ContextMenuItem>
-              </>
-            )}
-            <ContextMenuItem onClick={handleCenterOnCanvas}>
-              Center on Canvas
+            <ContextMenuItem onClick={handleBringForward} shortcut={shortcutHint('canvas.bringForward')}>
+              Bring Forward
             </ContextMenuItem>
-            <ContextMenuItem onClick={handleSendToFront}>
-              Send to Front
+            <ContextMenuItem onClick={handleSendBackward} shortcut={shortcutHint('canvas.sendBackward')}>
+              Send Backward
             </ContextMenuItem>
-            <ContextMenuItem onClick={handleSendToBack}>
+            <ContextMenuItem onClick={handleSendToBack} shortcut={shortcutHint('canvas.sendToBack')}>
               Send to Back
             </ContextMenuItem>
-            <ContextMenuItem onClick={handleCreateFrame}>
-              Create Frame
-            </ContextMenuItem>
-            <ContextMenuItem onClick={handleDeleteFromMenu} danger>
+            <ContextMenuSeparator />
+            <ContextMenuItem onClick={handleDeleteFromMenu} shortcut={shortcutHint('canvas.deleteSelected')} danger>
               Delete
             </ContextMenuItem>
           </>
@@ -2298,10 +2250,11 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
               Add Frame
             </ContextMenuItem>
             {hasClipboardData() && (
-              <ContextMenuItem onClick={handlePasteAtCursor}>
+              <ContextMenuItem onClick={handlePasteAtCursor} shortcut={shortcutHint('canvas.paste')}>
                 Paste
               </ContextMenuItem>
             )}
+            <ContextMenuSeparator />
             <ContextMenuItem onClick={handleDuplicateSlide}>
               Duplicate Slide
             </ContextMenuItem>

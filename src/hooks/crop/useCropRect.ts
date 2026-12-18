@@ -4,6 +4,7 @@ import {
   minImageScaleForRotation,
   clampWindowToRotatedImage,
 } from '../../utils/contentRotation';
+import { applyCropAspect, type AspectSession } from '../../utils/cropAspect';
 
 interface CropRect {
   x: number;
@@ -55,6 +56,9 @@ export function useCropRect({
 }: UseCropRectOptions) {
   // Track previous aspect ratio to detect swaps
   const prevAspectRatio = useRef<number | null>(null);
+  // The box ratios are fitted inside. Survives ratio changes (including a
+  // stop at Free) and is replaced once the user edits the framing by hand.
+  const aspectSessionRef = useRef<AspectSession | null>(null);
   // Tracks whether the aspect-ratio effect has already run once; used to
   // distinguish the initial mount sync from genuine user ratio changes so
   // history only captures the latter.
@@ -122,51 +126,18 @@ export function useCropRect({
       return;
     }
 
-    const rect = cropRectRef.current;
-    const centerX = rect.x + rect.width / 2;
-    const centerY = rect.y + rect.height / 2;
-
-    let newWidth: number;
-    let newHeight: number;
-
-    // Check if this is a swap (new ratio ≈ 1/old ratio)
-    const isSwap = prevAspectRatio.current !== null &&
-      Math.abs(aspectRatio - 1 / prevAspectRatio.current) < 0.001;
-
-    if (isSwap) {
-      // Swap: exchange width and height, keeping the same area
-      newWidth = rect.height;
-      newHeight = rect.width;
-    } else {
-      // Not a swap: fit within current dimensions
-      if (rect.width / rect.height > aspectRatio) {
-        newHeight = rect.height;
-        newWidth = newHeight * aspectRatio;
-      } else {
-        newWidth = rect.width;
-        newHeight = newWidth / aspectRatio;
-      }
-    }
-
-    // Ensure it fits within full bounds
-    if (newWidth > fullBounds.width) {
-      newWidth = fullBounds.width;
-      newHeight = newWidth / aspectRatio;
-    }
-    if (newHeight > fullBounds.height) {
-      newHeight = fullBounds.height;
-      newWidth = newHeight * aspectRatio;
-    }
-
-    // Center the new rect
-    let newX = centerX - newWidth / 2;
-    let newY = centerY - newHeight / 2;
-
-    // Clamp to bounds
-    newX = Math.max(0, Math.min(newX, fullBounds.width - newWidth));
-    newY = Math.max(0, Math.min(newY, fullBounds.height - newHeight));
-
-    const adjustedRect = { x: newX, y: newY, width: newWidth, height: newHeight };
+    const session = applyCropAspect(
+      aspectSessionRef.current,
+      {
+        rect: cropRectRef.current,
+        bounds: { width: fullBounds.width, height: fullBounds.height },
+        rotation: contentRotationRef.current,
+      },
+      aspectRatio,
+      prevAspectRatio.current
+    );
+    aspectSessionRef.current = session;
+    const adjustedRect = session.applied.rect;
     setCropRect(adjustedRect);
     // Only push aspect-ratio-triggered changes to history when it's an actual
     // user-initiated ratio change, not the initial mount sync.

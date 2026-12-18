@@ -20,6 +20,9 @@ interface PanelStoreState {
   // Media pool thumbnail zoom. Lives here (not as MediaPoolPanel local state)
   // so it survives the unmount/remount when the panel pops out or docks.
   mediaPoolZoom: number;
+  // Media pool tiles show each photo's own aspect ratio instead of a square
+  // crop. Lives here for the same reason as the zoom.
+  mediaPoolNativeAspect: boolean;
   // Template picker modal. Lives here (not in a component) so the Cmd+Shift+T
   // shortcut wired in EditorLayout can open it without lifting state up.
   templatePickerOpen: boolean;
@@ -32,6 +35,7 @@ interface PanelStoreState {
   setMediaPoolDocked: (docked: boolean) => void;
   setLayersDocked: (docked: boolean) => void;
   setMediaPoolZoom: (zoom: number) => void;
+  toggleMediaPoolNativeAspect: () => void;
   setTemplatePickerOpen: (open: boolean) => void;
 }
 
@@ -48,6 +52,7 @@ export const usePanelStore = create<PanelStoreState>((set) => ({
   mediaPoolDocked: true,
   layersDocked: true,
   mediaPoolZoom: 1,
+  mediaPoolNativeAspect: false,
   templatePickerOpen: false,
 
   togglePanel: (panelId: PanelId) => {
@@ -118,6 +123,10 @@ export const usePanelStore = create<PanelStoreState>((set) => ({
 
   setMediaPoolZoom: (zoom: number) => {
     set({ mediaPoolZoom: zoom });
+  },
+
+  toggleMediaPoolNativeAspect: () => {
+    set((state) => ({ mediaPoolNativeAspect: !state.mediaPoolNativeAspect }));
   },
 
   setTemplatePickerOpen: (open: boolean) => {

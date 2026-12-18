@@ -34,6 +34,8 @@ function bundle(entry, name) {
 const R = await bundle('src/utils/contentRotation.ts', 'rotation.mjs');
 const C = await bundle('src/utils/coordinates.ts', 'coords.mjs');
 const F = await bundle('src/utils/photoFraming.ts', 'framing.mjs');
+const A = await bundle('src/utils/cropAspect.ts', 'cropaspect.mjs');
+const G = await bundle('src/utils/elementGeometry.ts', 'elementgeom.mjs');
 const H = await bundle('src/utils/elementHitTest.ts', 'hittest.mjs');
 
 // ── tiny assertion kit ───────────────────────────────────────────────
@@ -963,6 +965,166 @@ check('option+scroll zoom never moves the crop rectangle on the canvas', () => {
         ok(after.y + nH >= canvasBefore.y + h - 1e-6, 'empty space at the bottom of the box');
       }
     }
+  }
+});
+
+// ── Crop aspect-ratio presets ─────────────────────────────────────────
+
+/** Click through `ratios` the way the crop hook does; returns every session. */
+function clickRatios(start, ratios) {
+  const steps = [];
+  let session = null;
+  let current = start;
+  let previous = null;
+  for (const ratio of ratios) {
+    session = A.applyCropAspect(session, current, ratio, previous);
+    steps.push(session);
+    current = session.applied;
+    previous = ratio;
+  }
+  return steps;
+}
+
+function sameBox(a, b, msg) {
+  for (const k of ['x', 'y', 'width', 'height']) near(a[k], b[k], 1e-6, `${msg}: ${k}`);
+}
+
+const PRESETS = [1, 4 / 5, 16 / 9, 1.91, 1.5];
+
+check('clicking through crop ratios and back gives the same box, not a smaller one', () => {
+  for (const rotation of [0, 10, -30]) {
+    const start = {
+      rect: { x: 300, y: 200, width: 450, height: 300 },
+      bounds: { width: 1200, height: 800 },
+      rotation,
+    };
+    const first = clickRatios(start, PRESETS);
+    const twice = clickRatios(start, [...PRESETS, ...PRESETS, ...PRESETS]).slice(-PRESETS.length);
+    PRESETS.forEach((r, i) => {
+      sameBox(twice[i].applied.rect, first[i].applied.rect, `ratio ${r} at ${rotation}deg`);
+      near(first[i].applied.rect.width / first[i].applied.rect.height, r, 1e-9, 'wrong ratio');
+    });
+    sameBox(twice.at(-1).applied.rect, start.rect, 'original ratio restores the original box');
+  }
+});
+
+check('moving, resizing, zooming or rotating makes the next ratio fit the edited box', () => {
+  const start = {
+    rect: { x: 0, y: 0, width: 1200, height: 800 },
+    bounds: { width: 1200, height: 800 },
+    rotation: 0,
+  };
+  const { applied } = clickRatios(start, [1])[0];
+  const session = { base: start.rect, isFlipped: false, applied };
+  const edits = [
+    { ...applied, rect: { ...applied.rect, x: applied.rect.x + 40 } },
+    { ...applied, rect: { ...applied.rect, width: 400, height: 400 } },
+    { ...applied, bounds: { width: 1500, height: 1000 } },
+    { ...applied, rotation: 5 },
+  ];
+  for (const edited of edits) {
+    sameBox(A.applyCropAspect(session, edited, 16 / 9, 1).base, edited.rect, 'base');
+  }
+});
+
+check('flipping a crop ratio turns the box on its side, and back again', () => {
+  const start = {
+    rect: { x: 400, y: 200, width: 320, height: 400 },
+    bounds: { width: 1200, height: 800 },
+    rotation: 0,
+  };
+  const [, flipped, back] = clickRatios(start, [4 / 5, 5 / 4, 4 / 5]);
+  near(flipped.applied.rect.width, 400, 1e-6, 'flipped width');
+  near(flipped.applied.rect.height, 320, 1e-6, 'flipped height');
+  sameBox(back.applied.rect, start.rect, 'flipped back');
+
+  // Too wide to stay the same size on its side: shrinks, but still returns.
+  const wide = { ...start, rect: { x: 0, y: 50, width: 1200, height: 675 } };
+  const steps = clickRatios(wide, [16 / 9, 9 / 16, 16 / 9]);
+  near(steps[1].applied.rect.height, 800, 1e-6, 'flipped box fills the height');
+  sameBox(steps[2].applied.rect, wide.rect, 'wide box flipped back');
+});
+
+// ── Element placement (reset crop, centre-preserving edits) ───────────
+
+/**
+ * Where source point (sx, sy) (normalized) is drawn, modelled straight from
+ * how the renderer places a photo: the frame covers local [0,w]×[0,h] rotated
+ * about (x, y); the crop window fills it, reversed per flipped axis when flat;
+ * when straightened the full image is mirrored about its own centre.
+ */
+function drawnPoint(el, sx, sy) {
+  const cx = el.cropX ?? 0;
+  const cy = el.cropY ?? 0;
+  const cw = el.cropWidth ?? 1;
+  const ch = el.cropHeight ?? 1;
+  const fullW = el.width / cw;
+  const fullH = el.height / ch;
+  const flat = !el.contentRotation;
+  const along = (s, c, size, full, flip) =>
+    flip
+      ? flat
+        ? (c + size - s) * full
+        : (1 - s - c) * full
+      : (s - c) * full;
+  const u = along(sx, cx, cw, fullW, el.flipX);
+  const v = along(sy, cy, ch, fullH, el.flipY);
+  const rad = (el.rotation * Math.PI) / 180;
+  return {
+    x: el.x + u * Math.cos(rad) - v * Math.sin(rad),
+    y: el.y + u * Math.sin(rad) + v * Math.cos(rad),
+  };
+}
+
+check('reset crop keeps every visible pixel where it is, rotated or flipped', () => {
+  for (let i = 0; i < 2000; i++) {
+    const cropWidth = 0.2 + rand() * 0.8;
+    const cropHeight = 0.2 + rand() * 0.8;
+    const el = {
+      x: rand() * 3000 - 500,
+      y: rand() * 1000 - 200,
+      width: 100 + rand() * 900,
+      height: 100 + rand() * 900,
+      rotation: ANGLES[i % ANGLES.length],
+      cropX: rand() * (1 - cropWidth),
+      cropY: rand() * (1 - cropHeight),
+      cropWidth,
+      cropHeight,
+      flipX: rand() < 0.5,
+      flipY: rand() < 0.5,
+      contentRotation: i % 3 === 0 ? 12 : 0,
+    };
+    const reset = { ...el, ...G.getUncroppedFrame(el), cropX: 0, cropY: 0, cropWidth: 1, cropHeight: 1 };
+    // Straightening is cleared by a reset, so compare against the upright
+    // image: the window's own placement, not the tilt, must survive.
+    const before = { ...el, contentRotation: el.contentRotation };
+    for (const [fx, fy] of [[0.1, 0.2], [0.5, 0.5], [0.9, 0.7]]) {
+      const sx = el.cropX + fx * el.cropWidth;
+      const sy = el.cropY + fy * el.cropHeight;
+      const a = drawnPoint(before, sx, sy);
+      const b = drawnPoint({ ...reset, contentRotation: el.contentRotation }, sx, sy);
+      near(b.x, a.x, 1e-6, `x moved (rot ${el.rotation}, flip ${el.flipX}/${el.flipY})`);
+      near(b.y, a.y, 1e-6, `y moved (rot ${el.rotation}, flip ${el.flipX}/${el.flipY})`);
+    }
+  }
+});
+
+check('scaling or rotating from the edit bar keeps the frame centred, flipped or not', () => {
+  for (let i = 0; i < 500; i++) {
+    const el = {
+      x: rand() * 2000,
+      y: rand() * 1000,
+      width: 50 + rand() * 900,
+      height: 50 + rand() * 900,
+      rotation: ANGLES[i % ANGLES.length],
+    };
+    const mid = (e) => drawnPoint({ ...e, flipX: i % 2 === 0, flipY: i % 4 < 2 }, 0.5, 0.5);
+    const next = { ...el, ...G.transformAboutCenter(el, { width: el.width * 1.7, rotation: el.rotation + 33 }) };
+    near(mid(next).x, mid(el).x, 1e-6, 'centre x moved');
+    near(mid(next).y, mid(el).y, 1e-6, 'centre y moved');
+    const c = G.getElementCenter(el);
+    near(c.x, mid(el).x, 1e-6, 'getElementCenter x disagrees with the renderer');
+    near(c.y, mid(el).y, 1e-6, 'getElementCenter y disagrees with the renderer');
   }
 });
 

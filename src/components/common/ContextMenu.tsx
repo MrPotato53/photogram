@@ -67,7 +67,7 @@ export function ContextMenu({ isOpen, onClose, position, children }: ContextMenu
     <div
       ref={menuRef}
       className={clsx(
-        'fixed z-50 py-1 min-w-[140px] max-w-[220px] w-fit',
+        'fixed z-50 py-1 min-w-[180px] max-w-[280px] w-fit',
         'bg-theme-bg-secondary border border-theme-border rounded-md shadow-lg',
         'animate-in fade-in zoom-in-95 duration-100'
       )}
@@ -81,21 +81,29 @@ export function ContextMenu({ isOpen, onClose, position, children }: ContextMenu
 interface ContextMenuItemProps {
   onClick: () => void;
   danger?: boolean;
+  /** Keyboard shortcut hint shown right-aligned, e.g. "⌘D". */
+  shortcut?: string;
   children: ReactNode;
 }
 
-export function ContextMenuItem({ onClick, danger, children }: ContextMenuItemProps) {
+export function ContextMenuItem({ onClick, danger, shortcut, children }: ContextMenuItemProps) {
   return (
     <button
       onClick={onClick}
       className={clsx(
-        'w-full px-2.5 py-1.5 text-left text-sm transition-colors whitespace-nowrap',
+        'w-full flex items-center justify-between gap-6 px-2.5 py-1.5 text-left text-sm transition-colors whitespace-nowrap',
         danger
           ? 'text-red-500 hover:bg-red-500/10'
           : 'text-theme-text hover:bg-theme-bg-tertiary'
       )}
     >
-      {children}
+      <span>{children}</span>
+      {shortcut && <span className="text-xs text-theme-text-muted">{shortcut}</span>}
     </button>
   );
+}
+
+/** Thin rule between groups of related items. */
+export function ContextMenuSeparator() {
+  return <div className="my-1 h-px bg-theme-border" role="separator" />;
 }
