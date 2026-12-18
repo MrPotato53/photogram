@@ -2,6 +2,7 @@ import { useCallback, RefObject } from 'react';
 import type Konva from 'konva';
 import type { Project } from '../../types';
 import { DESIGN_HEIGHT, getSlideWidth } from '../../utils/designConstants';
+import { applyPhotoCache } from '../../utils/photoRaster';
 
 interface UseSlideExportProps {
   stageRef: RefObject<Konva.Stage>;
@@ -64,9 +65,9 @@ export function useSlideExport({ stageRef, project, scale }: UseSlideExportProps
       // Clear a KonvaImage node's cache ONLY when the export resolution exceeds
       // THAT node's cached resolution — otherwise its cache is already at least
       // as detailed as the output and re-rasterizing is pure waste (esp. for
-      // thumbnails at 0.25x which never need this). The cache density is the
-      // user's canvas-resolution preference (times a content-rotation cover
-      // factor), recorded per-node as `cachePixelRatio` by CanvasElementRenderer.
+      // thumbnails at 0.25x which never need this). The cache density comes
+      // from the photo-raster policy (preference × zoom, capped by the photo's
+      // pixels), recorded per-node as `cachePixelRatio` by applyPhotoCache.
       // Comparing per-node is required because that density can now be below the
       // display ratio (e.g. 1080p canvas on a HiDPI screen) — a stage-wide
       // displayPixelRatio baseline would skip refresh and export a blurry cache.
@@ -105,25 +106,12 @@ export function useSlideExport({ stageRef, project, scale }: UseSlideExportProps
         for (const node of hiddenNodes) {
           node.show();
         }
-        // Re-cache images so drag perf isn't degraded after export. Use the
-        // ratio CanvasElementRenderer recorded on the node (which includes
-        // the content-rotation cover factor for rotated images) — falling
-        // back to plain display pixelRatio.
+        // Re-cache images so drag perf isn't degraded after export, at the
+        // density the photo-raster policy recorded on the node.
         if (wereCached.length > 0) {
           for (const node of wereCached) {
-            try {
-              const ratio = (node.getAttr('cachePixelRatio') as number | undefined) ?? displayPixelRatio;
-              if (node.getClassName() === 'Group') {
-                // Clip Groups need explicit frame bounds (their default cache
-                // bounds come from the oversized rotated content, not the
-                // clip). The renderer sets width/height to the frame size.
-                node.cache({ x: 0, y: 0, width: node.width(), height: node.height(), pixelRatio: ratio });
-              } else {
-                node.cache({ pixelRatio: ratio });
-              }
-            } catch {
-              // cache() throws on zero-size nodes; safe to skip
-            }
+            const ratio = (node.getAttr('cachePixelRatio') as number | undefined) ?? displayPixelRatio;
+            applyPhotoCache(node, ratio);
           }
           stage.batchDraw();
         }

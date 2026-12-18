@@ -13,7 +13,8 @@ import { useClipboardStore } from '../../stores/clipboardStore';
 import { useHistoryStore } from '../../stores/historyStore';
 import { usePanelStore } from '../../stores/panelStore';
 import { usePreferencesStore } from '../../stores/preferencesStore';
-import { canvasResolutionToPixelRatio } from '../../constants/canvasResolutions';
+import { resolveCanvasResolution } from '../../constants/canvasResolutions';
+import type { RasterPolicy } from '../../utils/photoRaster';
 import { updateProject } from '../../services/tauri';
 import { calculateSnapLines, findSnap, findTransformSnap, guidesEqual, type SnapLines } from '../../utils/snapping';
 import { getRotatedBounds } from '../../utils/coordinates';
@@ -50,6 +51,9 @@ import { getSlideIndex, getSlideIndexFromCenter } from '../../utils/slideUtils';
 import { useCanvasZoom, useCanvasFileDrop, useCanvasImages, useCanvasMediaDrop, useCanvasFillMode } from '../../hooks/canvas';
 import { findPlaceholderAt, type ReplaceTarget } from '../../hooks/canvas/useCanvasFillMode';
 import { useCanvasKeyboard } from '../../hooks/canvas/useCanvasKeyboard';
+import { useCanvasViewport } from '../../hooks/canvas/useCanvasViewport';
+import { useAdaptiveRaster } from '../../hooks/canvas/useAdaptiveRaster';
+import { getDesignPointer } from '../../utils/canvasViewport';
 import { useCanvasAutoScroll } from '../../hooks/canvas/useCanvasAutoScroll';
 import { useSlideExport } from '../../hooks/canvas/useSlideExport';
 
@@ -146,13 +150,11 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   // "Add slide from template" button below.
   const setIsTemplatePickerOpen = usePanelStore((s) => s.setTemplatePickerOpen);
 
-  // Canvas working resolution — controls the pixelRatio photos are rasterized
-  // at on-canvas (Konva cache). Independent of design coords + export. Changing
-  // it re-renders every CanvasElementRenderer, whose cache effect re-rasterizes
-  // at the new density. null = "full" (no rasterization).
+  // Canvas working resolution — how sharp photos look on-canvas (Konva cache
+  // density; see utils/photoRaster). Independent of design coords + export.
   const canvasResolutionKey = usePreferencesStore((s) => s.preferences.canvasResolution);
-  const cachePixelRatio = useMemo(
-    () => canvasResolutionToPixelRatio(canvasResolutionKey),
+  const rasterSetting = useMemo(
+    () => resolveCanvasResolution(canvasResolutionKey),
     [canvasResolutionKey]
   );
 
@@ -197,11 +199,36 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   const loadedImages = useCanvasImages(elements);
 
   // Zoom hook (must be before other hooks that use zoomLevel)
+  // Filled in by useCanvasViewport (declared later, next to the Stage
+  // geometry) so zoom can re-fit the Stage in the same frame it scrolls.
+  const viewportSyncRef = useRef<(() => void) | null>(null);
   const { zoomLevel, zoomIn, zoomOut, resetZoom } = useCanvasZoom({
     scrollContainerRef,
     stageContainerRef,
-    numSlides,
-    canvasSize,
+    viewportSyncRef,
+  });
+
+  // Live photo-raster policy, read by every photo at cache time and by the
+  // adaptive-raster queue. A ref (not props) so zoom never re-renders photos.
+  const rasterPolicyRef = useRef<RasterPolicy>({
+    setting: rasterSetting,
+    zoom: zoomLevel,
+    scale,
+    devicePixelRatio: window.devicePixelRatio || 1,
+  });
+  rasterPolicyRef.current = {
+    setting: rasterSetting,
+    zoom: zoomLevel,
+    scale,
+    devicePixelRatio: window.devicePixelRatio || 1,
+  };
+  useAdaptiveRaster({
+    stageRef,
+    scrollContainerRef,
+    policyRef: rasterPolicyRef,
+    zoomLevel,
+    scale,
+    settingKey: canvasResolutionKey,
   });
 
   // Track shift key for centered scaling
@@ -216,9 +243,6 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
 
   // Track active anchor for transform snapping
   const activeAnchorRef = useRef<string | null>(null);
-
-  // Stage overflow ref for access inside useCallbacks without adding as dependency
-  const stageOverflowRef = useRef(200);
 
   // Auto-scroll hook
   const isDraggingRef = useRef<boolean>(false); // Track if we're currently dragging
@@ -776,19 +800,15 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
     if (e.target === e.target.getStage()) {
       selectElement(null);
       // Update current slide based on click position
-      const stage = stageRef.current;
-      if (stage) {
-        const pointerPos = stage.getPointerPosition();
-        if (pointerPos) {
-          const designX = (pointerPos.x - stageOverflowRef.current) / (scale * zoomLevel);
-          const slideIndex = getSlideIndex(designX, designSize.width);
-          if (slideIndex >= 0 && slideIndex < numSlides) {
-            setCurrentSlide(slideIndex);
-          }
+      const pointer = getDesignPointer(stageRef.current);
+      if (pointer) {
+        const slideIndex = getSlideIndex(pointer.x, designSize.width);
+        if (slideIndex >= 0 && slideIndex < numSlides) {
+          setCurrentSlide(slideIndex);
         }
       }
     }
-  }, [selectElement, scale, zoomLevel, designSize.width, numSlides, setCurrentSlide]);
+  }, [selectElement, designSize.width, numSlides, setCurrentSlide]);
 
   const handleElementClick = useCallback((elementId: string, e: Konva.KonvaEventObject<MouseEvent>) => {
     e.cancelBubble = true;
@@ -825,14 +845,9 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
       let newY = node.y();
 
       // Compute cursor position in design space (shared by fill + replace)
-      const stage = node.getStage();
-      const pointerPos = stage?.getPointerPosition();
-      const layer = node.getLayer();
-      const layerScale = layer?.scaleX() ?? 1;
-      const layerX = layer?.x() ?? 0;
-      const layerY = layer?.y() ?? 0;
-      const cursorX = pointerPos ? (pointerPos.x - layerX) / layerScale : newX + element.width / 2;
-      const cursorY = pointerPos ? (pointerPos.y - layerY) / layerScale : newY + element.height / 2;
+      const pointer = getDesignPointer(node.getStage());
+      const cursorX = pointer ? pointer.x : newX + element.width / 2;
+      const cursorY = pointer ? pointer.y : newY + element.height / 2;
 
       // Fill mode preview during element drag. A placeholder frame under
       // the cursor wins over the snap-line region (the frame is the fill
@@ -1037,14 +1052,9 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
       let newY = node.y();
 
       // Cursor position in design space (shared by replace + fill modes)
-      const stage = node.getStage();
-      const pointerPos = stage?.getPointerPosition();
-      const layer = node.getLayer();
-      const layerScale = layer?.scaleX() ?? 1;
-      const layerX = layer?.x() ?? 0;
-      const layerY = layer?.y() ?? 0;
-      const cursorX = pointerPos ? (pointerPos.x - layerX) / layerScale : newX + element.width / 2;
-      const cursorY = pointerPos ? (pointerPos.y - layerY) / layerScale : newY + element.height / 2;
+      const pointer = getDesignPointer(node.getStage());
+      const cursorX = pointer ? pointer.x : newX + element.width / 2;
+      const cursorY = pointer ? pointer.y : newY + element.height / 2;
 
       // Replace mode: swap dragged element's media into the target
       // (photo or placeholder frame). Fill mode over a frame is the same
@@ -1469,13 +1479,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
       // Deselect any selected element first
       selectElement(null);
 
-      const stage = e.target.getStage();
-      const pointerPos = stage?.getPointerPosition();
-      const overflow = stageOverflowRef.current;
-      const designPos = pointerPos ? {
-        x: (pointerPos.x - overflow) / (scale * zoomLevel),
-        y: (pointerPos.y - overflow) / (scale * zoomLevel),
-      } : { x: 0, y: 0 };
+      const designPos = getDesignPointer(e.target.getStage()) ?? { x: 0, y: 0 };
 
       // Calculate which slide was clicked
       const clickedSlideIndex = getSlideIndex(designPos.x, designSize.width);
@@ -1820,7 +1824,29 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   const totalCanvasWidth = numSlides * canvasSize.width;
 
   const stageOverflow = STAGE_OVERFLOW;
-  stageOverflowRef.current = stageOverflow;
+
+  // Konva Stage covers only the visible window (+ overscan) of this
+  // virtual stage; see utils/canvasViewport.
+  const virtualStageWidth = totalCanvasWidth * zoomLevel + 2 * stageOverflow;
+  const virtualStageHeight = canvasSize.height * zoomLevel + 2 * stageOverflow;
+  const { windowRef: stageWindowRef, sync: syncViewport } = useCanvasViewport({
+    viewportRef: containerRef,
+    scrollContainerRef,
+    stageContainerRef,
+    stageRef,
+    originLeft: 24 - stageOverflow,
+    originTop: -stageOverflow,
+    virtualWidth: virtualStageWidth,
+    virtualHeight: virtualStageHeight,
+    stageOverflow,
+  });
+  viewportSyncRef.current = syncViewport;
+  const stageWindow = stageWindowRef.current ?? {
+    x: 0,
+    y: 0,
+    width: virtualStageWidth,
+    height: virtualStageHeight,
+  };
 
   // Check if content should be centered (when it doesn't overflow)
   const containerWidth = containerRef.current?.clientWidth || 0;
@@ -1892,12 +1918,12 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
           {canvasSize.width > 0 && canvasSize.height > 0 && (
             <Stage
               ref={stageRef}
-              width={totalCanvasWidth * zoomLevel + 2 * stageOverflow}
-              height={canvasSize.height * zoomLevel + 2 * stageOverflow}
+              width={stageWindow.width}
+              height={stageWindow.height}
               style={{
+                // left/top are owned by useCanvasViewport (follows scroll
+                // without re-rendering); keep them out of React's style.
                 position: 'absolute',
-                left: 24 - stageOverflow,
-                top: -stageOverflow,
                 // CanvasSlideIndicators (a DOM sibling within the same
                 // positioned ancestor) sets z-30, which always paints above
                 // this z-index:auto Stage regardless of DOM order — so the
@@ -1909,7 +1935,12 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
               onClick={handleStageClick}
               onContextMenu={handleStageContextMenu}
             >
-              <Layer scaleX={scale * zoomLevel} scaleY={scale * zoomLevel} x={stageOverflow} y={stageOverflow}>
+              <Layer
+                scaleX={scale * zoomLevel}
+                scaleY={scale * zoomLevel}
+                x={stageOverflow - stageWindow.x}
+                y={stageOverflow - stageWindow.y}
+              >
                 {/* White background for thumbnail captures */}
                 <Rect
                   x={0}
@@ -1936,14 +1967,13 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
                           loadedImage={loadedImage || null}
                           isSelected={selectedElementId === element.id}
                           isBeingCropped={cropModeElementId === element.id}
-                          zoomLevel={zoomLevel}
                           onElementClick={handleElementClick}
                           onDragStart={handleDragStart}
                           onDragMove={handleDragMove}
                           onDragEnd={handleDragEnd}
                           onTransformEnd={handleTransformEnd}
                           cropModeElementId={cropModeElementId}
-                          cachePixelRatio={cachePixelRatio}
+                          rasterPolicyRef={rasterPolicyRef}
                         />
                       );
                     })}

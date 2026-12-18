@@ -10,7 +10,8 @@
     "tauri": "tauri",
     "validate:geometry": "node scripts/validate-geometry.mjs",
     "validate:undo": "node scripts/validate-undo.mjs",
-    "check": "tsc --noEmit && node scripts/validate-geometry.mjs && node scripts/validate-undo.mjs"
+    "check": "tsc --noEmit && node scripts/validate-geometry.mjs && node scripts/validate-undo.mjs && node scripts/validate-viewport.mjs",
+    "validate:viewport": "node scripts/validate-viewport.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.1.1",

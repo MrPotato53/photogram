@@ -1,122 +1,135 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import type { MutableRefObject, RefObject } from 'react';
+import { flushSync } from 'react-dom';
 
 const MIN_ZOOM = 0.25;
-const MAX_ZOOM = 1.5;
+// The Konva Stage is viewport-sized (useCanvasViewport), so redraw cost no
+// longer grows with zoom and the old 150% performance cap is gone.
+const MAX_ZOOM = 4;
 const ZOOM_STEP = 0.1;
+// Button / keyboard steps widen above this so 100%→400% isn't 30 presses.
+const COARSE_ZOOM_THRESHOLD = 1.5;
+const COARSE_ZOOM_STEP = 0.25;
+// Wheel zoom is multiplicative (same feel at 50% and 400%); at 100% one
+// unit of deltaY is ~0.2%, matching the previous additive 0.002.
+const WHEEL_ZOOM_SENSITIVITY = 0.002;
+// stageContainer paddingLeft — canvas content starts this far in.
+const CONTENT_INSET_LEFT = 24;
 
 interface UseCanvasZoomOptions {
-  scrollContainerRef: React.RefObject<HTMLDivElement>;
-  stageContainerRef: React.RefObject<HTMLDivElement>;
-  numSlides: number;
-  canvasSize: { width: number; height: number };
+  scrollContainerRef: RefObject<HTMLDivElement>;
+  stageContainerRef: RefObject<HTMLDivElement>;
+  /** Re-fits the viewport-sized Stage after a programmatic scroll. */
+  viewportSyncRef: MutableRefObject<(() => void) | null>;
+}
+
+function clampZoom(z: number): number {
+  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z));
 }
 
 /**
- * Hook for managing canvas zoom functionality
- * Handles zoom controls, keyboard shortcuts, and mouse wheel zoom
+ * Canvas zoom: buttons, keyboard and Cmd/Ctrl+wheel, always anchored on a
+ * screen point (the cursor, or the viewport centre) so that point stays put.
+ *
+ * Each zoom is rendered with flushSync and the anchoring scroll applied
+ * immediately after, in the same frame — the old "render, then fix scroll
+ * next frame" painted one frame at the wrong position (visible jitter).
+ * Wheel events are coalesced to at most one render per animation frame.
  */
 export function useCanvasZoom({
   scrollContainerRef,
   stageContainerRef,
-  numSlides,
-  canvasSize,
+  viewportSyncRef,
 }: UseCanvasZoomOptions) {
   const [zoomLevel, setZoomLevel] = useState(1);
-  // Latest zoom target, updated synchronously per wheel event. Fast
-  // trackpad gestures fire several wheel events between React renders;
-  // accumulating on the closure's zoomLevel would compute every step from
-  // the same stale base and silently drop all but the last one.
-  const zoomTargetRef = useRef(zoomLevel);
-  useEffect(() => {
-    zoomTargetRef.current = zoomLevel;
-  }, [zoomLevel]);
+  // Zoom the DOM is currently rendered at (anchor maths must use this).
+  const renderedZoomRef = useRef(zoomLevel);
+  renderedZoomRef.current = zoomLevel;
+  // Wheel accumulation: target zoom and anchor, applied once per frame.
+  const pendingRef = useRef<{ target: number; clientX: number; clientY: number } | null>(null);
+  const frameRef = useRef<number | null>(null);
 
-  // Handle Cmd/Ctrl + scroll for zoom (relative to mouse position)
+  /** Render `next` and scroll so the canvas point under (clientX, clientY) stays there. */
+  const applyZoomAt = useCallback((next: number, clientX: number, clientY: number) => {
+    const from = renderedZoomRef.current;
+    const target = clampZoom(next);
+    if (target === from) return;
+    const stage = stageContainerRef.current;
+    if (!stage) {
+      setZoomLevel(target);
+      return;
+    }
+    const before = stage.getBoundingClientRect();
+    const canvasX = (clientX - before.left - CONTENT_INSET_LEFT) / from;
+    const canvasY = (clientY - before.top) / from;
+
+    flushSync(() => setZoomLevel(target));
+
+    const scroll = scrollContainerRef.current;
+    const after = stageContainerRef.current?.getBoundingClientRect();
+    if (scroll && after) {
+      const desiredLeft = clientX - CONTENT_INSET_LEFT - canvasX * target;
+      const desiredTop = clientY - canvasY * target;
+      scroll.scrollLeft += after.left - desiredLeft;
+      scroll.scrollTop += after.top - desiredTop;
+    }
+    // The scroll event would only arrive next frame; re-fit the Stage now.
+    viewportSyncRef.current?.();
+  }, [scrollContainerRef, stageContainerRef, viewportSyncRef]);
+
+  // Cmd/Ctrl + wheel, anchored on the cursor.
   useEffect(() => {
     const container = scrollContainerRef.current;
     if (!container) return;
 
+    const flush = () => {
+      frameRef.current = null;
+      const pending = pendingRef.current;
+      pendingRef.current = null;
+      if (pending) applyZoomAt(pending.target, pending.clientX, pending.clientY);
+    };
+
     const handleWheel = (e: WheelEvent) => {
-      if (e.metaKey || e.ctrlKey) {
-        e.preventDefault();
-        const stage = stageContainerRef.current;
-        if (!stage) return;
-
-        // Canvas point under the mouse, in unzoomed canvas-pixel coordinates.
-        // (stageContainer has paddingLeft: 24; canvas content starts there.)
-        // Uses the closure zoomLevel (the zoom the DOM is rendered at), not
-        // the accumulation target, so the anchor matches the visible layout.
-        const stageRect = stage.getBoundingClientRect();
-        const canvasX = (e.clientX - stageRect.left - 24) / zoomLevel;
-        const canvasY = (e.clientY - stageRect.top) / zoomLevel;
-
-        // Normalize scroll delta and apply zoom on the accumulation target
-        const zoomDelta = -e.deltaY * 0.002;
-        const newZoomLevel = Math.max(
-          MIN_ZOOM,
-          Math.min(MAX_ZOOM, zoomTargetRef.current + zoomDelta)
-        );
-        if (newZoomLevel === zoomTargetRef.current) return;
-        zoomTargetRef.current = newZoomLevel;
-
-        setZoomLevel(newZoomLevel);
-
-        // After React re-renders with the new zoom, the stage rect has shifted
-        // (centering / size change). Compute scroll so the same canvas point
-        // ends up under the mouse again. Browser clamps to scroll bounds.
-        requestAnimationFrame(() => {
-          const scroll = scrollContainerRef.current;
-          const stageEl = stageContainerRef.current;
-          if (!scroll || !stageEl) return;
-          const newStageRect = stageEl.getBoundingClientRect();
-          const desiredStageLeft = e.clientX - 24 - canvasX * newZoomLevel;
-          const desiredStageTop = e.clientY - canvasY * newZoomLevel;
-          scroll.scrollLeft += newStageRect.left - desiredStageLeft;
-          scroll.scrollTop += newStageRect.top - desiredStageTop;
-        });
-      }
+      if (!e.metaKey && !e.ctrlKey) return;
+      e.preventDefault();
+      // Accumulate on the pending target so fast trackpad bursts between
+      // frames all count, not just the last event.
+      const base = pendingRef.current?.target ?? renderedZoomRef.current;
+      const target = clampZoom(base * Math.exp(-e.deltaY * WHEEL_ZOOM_SENSITIVITY));
+      pendingRef.current = { target, clientX: e.clientX, clientY: e.clientY };
+      if (frameRef.current === null) frameRef.current = requestAnimationFrame(flush);
     };
 
     container.addEventListener('wheel', handleWheel, { passive: false });
-    return () => container.removeEventListener('wheel', handleWheel);
-  }, [zoomLevel, numSlides, canvasSize.width, canvasSize.height, scrollContainerRef, stageContainerRef]);
+    return () => {
+      container.removeEventListener('wheel', handleWheel);
+      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+      frameRef.current = null;
+      pendingRef.current = null;
+    };
+  }, [scrollContainerRef, applyZoomAt]);
 
-  // Button/keyboard zoom anchored on the current viewport center. Without
-  // this anchor the scroll offset is preserved in pixels, which means the
-  // top-left of the visible region drifts toward the canvas origin — the
-  // user perceives this as "the viewport keeps snapping to slide 1".
-  const zoomBy = (delta: number) => {
-    setZoomLevel((z) => {
-      const next = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z + delta));
-      if (next === z) return z;
-      const scroll = scrollContainerRef.current;
-      const stage = stageContainerRef.current;
-      if (!scroll || !stage) return next;
-      // Pin the canvas point currently at the viewport center.
-      const stageRect = stage.getBoundingClientRect();
-      const scrollRect = scroll.getBoundingClientRect();
-      const viewportCenterX = scrollRect.left + scroll.clientWidth / 2;
-      const viewportCenterY = scrollRect.top + scroll.clientHeight / 2;
-      const canvasX = (viewportCenterX - stageRect.left - 24) / z;
-      const canvasY = (viewportCenterY - stageRect.top) / z;
-      // Apply scroll correction after React re-renders at the new zoom.
-      requestAnimationFrame(() => {
-        const s = scrollContainerRef.current;
-        const st = stageContainerRef.current;
-        if (!s || !st) return;
-        const newStageRect = st.getBoundingClientRect();
-        const desiredStageLeft = viewportCenterX - 24 - canvasX * next;
-        const desiredStageTop = viewportCenterY - canvasY * next;
-        s.scrollLeft += newStageRect.left - desiredStageLeft;
-        s.scrollTop += newStageRect.top - desiredStageTop;
-      });
-      return next;
-    });
+  // Buttons / keyboard, anchored on the viewport centre so the view doesn't
+  // drift toward the canvas origin ("keeps snapping to slide 1").
+  const zoomAroundCenter = useCallback((next: number) => {
+    const scroll = scrollContainerRef.current;
+    if (!scroll) {
+      setZoomLevel(clampZoom(next));
+      return;
+    }
+    const rect = scroll.getBoundingClientRect();
+    applyZoomAt(next, rect.left + scroll.clientWidth / 2, rect.top + scroll.clientHeight / 2);
+  }, [scrollContainerRef, applyZoomAt]);
+
+  const zoomIn = () => {
+    const z = renderedZoomRef.current;
+    zoomAroundCenter(z + (z >= COARSE_ZOOM_THRESHOLD ? COARSE_ZOOM_STEP : ZOOM_STEP));
   };
-
-  const zoomIn = () => zoomBy(ZOOM_STEP);
-  const zoomOut = () => zoomBy(-ZOOM_STEP);
-  const resetZoom = () => setZoomLevel(1);
+  const zoomOut = () => {
+    const z = renderedZoomRef.current;
+    zoomAroundCenter(z - (z > COARSE_ZOOM_THRESHOLD ? COARSE_ZOOM_STEP : ZOOM_STEP));
+  };
+  const resetZoom = () => zoomAroundCenter(1);
 
   return {
     zoomLevel,

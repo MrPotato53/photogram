@@ -103,8 +103,9 @@ export function PreferencesModal({ isOpen, onClose, onOpenShortcuts }: Preferenc
             ))}
           </select>
           <p className="text-xs text-theme-text-muted">
-            Resolution photos are rendered at on the canvas. Higher is sharper when zoomed in
-            but uses more memory; "Full" draws photos un-rasterized. Does not affect export quality.
+            How sharp photos look on the canvas, at any zoom. "Match display" is as sharp as
+            your screen can show; fixed resolutions trade sharpness for memory; "Full" draws photos
+            un-rasterized. Does not affect export quality.
           </p>
         </div>
 

@@ -1,17 +1,19 @@
-import { memo, useCallback, useLayoutEffect, useRef } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import type { RefObject } from 'react';
 import { Image as KonvaImage, Group, Rect } from 'react-konva';
 import type Konva from 'konva';
 import type { Element } from '../../types';
 import { getFullImageRect } from '../../utils/photoFraming';
 import { planPhotoDraw } from '../../utils/konvaPhotoProps';
 import { useNodeFollowers } from '../../hooks/canvas/useNodeFollowers';
+import { applyPhotoCache, photoRasterInfo, targetRasterRatio, type RasterPolicy } from '../../utils/photoRaster';
+import { registerRasterTarget } from '../../services/photoRasterQueue';
 
 interface CanvasElementRendererProps {
   element: Element;
   loadedImage: HTMLImageElement | null;
   isSelected: boolean;
   isBeingCropped: boolean;
-  zoomLevel: number;
   onElementClick: (elementId: string, e: Konva.KonvaEventObject<MouseEvent>) => void;
   onDragStart: (elementId: string) => void;
   onDragMove: (elementId: string, e: Konva.KonvaEventObject<any>) => void;
@@ -19,11 +21,11 @@ interface CanvasElementRendererProps {
   onTransformEnd: (elementId: string, e: Konva.KonvaEventObject<Event>) => void;
   cropModeElementId: string | null;
   /**
-   * Base Konva cache pixelRatio derived from the user's canvas-resolution
-   * preference (resolutionHeight / DESIGN_HEIGHT). `null` = "full" resolution:
-   * skip caching and draw the source bitmap directly (no rasterization).
+   * Shared photo-raster policy (canvas-resolution preference, zoom, scale,
+   * DPR). A stable ref: reading it at cache time means zoom changes never
+   * re-render this component — see utils/photoRaster.
    */
-  cachePixelRatio: number | null;
+  rasterPolicyRef: RefObject<RasterPolicy>;
 }
 
 /**
@@ -32,6 +34,12 @@ interface CanvasElementRendererProps {
  * to a hidden canvas and calls getImageData on every mousemove) with a simple
  * rectangle fill. This reduces hit testing from O(image_pixels) to O(1) per element.
  */
+// Outline widths in screen pixels. Every outline sets strokeScaleEnabled=false,
+// which makes Konva stroke in screen space, so these stay constant at any zoom
+// — never divide by zoom here (that made outlines thinner when zoomed in).
+const SELECTED_OUTLINE_PX = 2;
+const FRAME_OUTLINE_PX = 1;
+
 function rectHitFunc(context: Konva.Context, shape: Konva.Shape) {
   context.beginPath();
   context.rect(0, 0, shape.width(), shape.height());
@@ -44,14 +52,13 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
   loadedImage,
   isSelected,
   isBeingCropped,
-  zoomLevel,
   onElementClick,
   onDragStart,
   onDragMove,
   onDragEnd,
   onTransformEnd,
   cropModeElementId,
-  cachePixelRatio,
+  rasterPolicyRef,
 }: CanvasElementRendererProps) {
   // Stable callbacks to avoid re-creating inline functions
   const handleClick = useCallback(
@@ -114,58 +121,41 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
   // useLayoutEffect so the cache is rebuilt synchronously before the browser
   // paints — otherwise the first post-commit paint draws with a stale cache
   // against the new dimensions, producing a one-frame flash on resize.
+  // Density this photo's cache was last built at (undefined = not built).
+  // Read by the adaptive-raster queue to decide whether zoom changed it.
+  const appliedRatioRef = useRef<number | null | undefined>(undefined);
+  // Content-rotated elements draw the FULL image clipped to the frame, so
+  // the cache target is the clip Group — its raster is frame-sized (the
+  // clip bounds), while caching the oversized image node would rasterize
+  // the whole source extent.
+  const getCacheNode = (rotatedNow: boolean): Konva.Node | null =>
+    rotatedNow ? clipGroupRef.current : imageRef.current;
+
   useLayoutEffect(() => {
-    // Content-rotated elements draw the FULL image clipped to the frame, so
-    // the cache target is the clip Group — its raster is frame-sized (the
-    // clip bounds), while caching the oversized image node would rasterize
-    // the whole source extent.
     const rotated = !isBeingCropped && (element.contentRotation ?? 0) !== 0;
-    const node: Konva.Node | null = rotated ? clipGroupRef.current : imageRef.current;
+    const node = getCacheNode(rotated);
     if (!node || !loadedImage) return;
     // In crop mode we render the full uncropped image and want live updates
     // (pan, aspect change), so cache would freeze the view. Clear it.
     if (isBeingCropped) {
       node.clearCache();
+      appliedRatioRef.current = undefined;
       node.getLayer()?.batchDraw();
       return;
     }
-    // "Full" resolution (cachePixelRatio == null): skip rasterization entirely
-    // and draw the source bitmap directly. Drop any stale cache so the switch
-    // takes effect immediately (and so previously-cached nodes re-render sharp).
-    if (cachePixelRatio == null) {
-      node.clearCache();
-      node.getLayer()?.batchDraw();
-      return;
-    }
-    try {
-      // The ratio comes from the user's canvas-resolution preference and is
-      // recorded on the node so the export path can re-cache at the same
-      // density after a high-res export clears caches. No cover-scale
-      // multiplier is needed for rotated content: the group is rasterized
-      // AFTER the rotation/scale is applied, so the raster density is
-      // uniform regardless of how far the content is magnified.
-      node.setAttr('cachePixelRatio', cachePixelRatio);
-      if (rotated) {
-        // Explicit bounds: a clipped Group's default cache bounds come from
-        // its content (the oversized rotated image), not its clip.
-        node.cache({
-          x: 0,
-          y: 0,
-          width: element.width,
-          height: element.height,
-          pixelRatio: cachePixelRatio,
-        });
-      } else {
-        node.cache({ pixelRatio: cachePixelRatio });
-      }
-      node.getLayer()?.batchDraw();
-    } catch {
-      // cache() throws on zero-size nodes; safe to skip
-    }
+    // Density from the shared policy (canvas-resolution preference + zoom,
+    // capped by the photo's own pixels); null = "Full", draw from source.
+    // Zoom changes don't re-run this effect — useAdaptiveRaster re-targets
+    // existing caches through the queue registered below.
+    const policy = rasterPolicyRef.current;
+    const ratio = policy ? targetRasterRatio(policy, photoRasterInfo(element, loadedImage)) : null;
+    applyPhotoCache(node, ratio);
+    appliedRatioRef.current = ratio;
+    node.getLayer()?.batchDraw();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     loadedImage,
     isBeingCropped,
-    cachePixelRatio,
     element.width,
     element.height,
     element.cropX,
@@ -176,6 +166,32 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
     // different tree shape; including it here re-caches the fresh node.
     element.contentRotation,
   ]);
+
+  // Latest render inputs for the queue callbacks, which outlive renders.
+  const rasterInputsRef = useRef({ element, loadedImage, isBeingCropped });
+  rasterInputsRef.current = { element, loadedImage, isBeingCropped };
+  useEffect(
+    () =>
+      registerRasterTarget(element.id, {
+        currentRatio: () => appliedRatioRef.current,
+        node: () => interactiveRef.current ?? imageRef.current,
+        info: () => {
+          const { element: el, loadedImage: img } = rasterInputsRef.current;
+          return img ? photoRasterInfo(el, img) : null;
+        },
+        rebuild: (ratio) => {
+          const { element: el, loadedImage: img, isBeingCropped: cropping } = rasterInputsRef.current;
+          if (!img || cropping) return;
+          const node = getCacheNode((el.contentRotation ?? 0) !== 0);
+          if (!node) return;
+          applyPhotoCache(node, ratio);
+          appliedRatioRef.current = ratio;
+          node.getLayer()?.batchDraw();
+        },
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [element.id]
+  );
 
   // Glue the decorative siblings to the interactive node. Binding to Konva's
   // attribute-change events covers every way an element can move — drag,
@@ -224,7 +240,7 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
           height={element.height}
           fill="#e5e7eb"
           stroke={isSelected ? '#3b82f6' : '#d1d5db'}
-          strokeWidth={isSelected ? 2 / zoomLevel : 1 / zoomLevel}
+          strokeWidth={isSelected ? SELECTED_OUTLINE_PX : FRAME_OUTLINE_PX}
           strokeScaleEnabled={false}
           dash={isSelected ? undefined : [8, 4]}
           hitFunc={rectHitFunc}
@@ -279,7 +295,7 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
           height={element.height}
           fill="#fef2f2"
           stroke={isSelected ? '#3b82f6' : '#fca5a5'}
-          strokeWidth={isSelected ? 2 / zoomLevel : 1 / zoomLevel}
+          strokeWidth={isSelected ? SELECTED_OUTLINE_PX : FRAME_OUTLINE_PX}
           strokeScaleEnabled={false}
           hitFunc={rectHitFunc}
         />
@@ -422,7 +438,7 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
             height={element.height}
             rotation={element.rotation}
             stroke="#3b82f6"
-            strokeWidth={2 / zoomLevel}
+            strokeWidth={SELECTED_OUTLINE_PX}
             strokeScaleEnabled={false}
             listening={false}
             perfectDrawEnabled={false}
@@ -470,7 +486,7 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
           offsetX={plan.image.offsetX}
           offsetY={plan.image.offsetY}
           stroke="#3b82f6"
-          strokeWidth={2 / zoomLevel}
+          strokeWidth={SELECTED_OUTLINE_PX}
           strokeScaleEnabled={false}
           listening={false}
           perfectDrawEnabled={false}
