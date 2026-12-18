@@ -29,6 +29,10 @@ import { CropOverlay } from './CropOverlay';
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from '../common/ContextMenu';
 import { CanvasSlideBackgrounds, slideBackdropStyle } from './CanvasSlideBackgrounds';
 import { getSlideBackground } from '../../utils/slideBackground';
+import { canonicalNodeAttrs, frameFromNodeMatrix, type Matrix } from '../../utils/transformCommit';
+
+/** Smallest frame side a resize can leave, in design px. */
+const MIN_TRANSFORM_SIZE = 20;
 import {
   canResetCrop,
   centerOnSlide,
@@ -1299,34 +1303,37 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   const handleTransformEnd = useCallback(
     (elementId: string, e: Konva.KonvaEventObject<Event>) => {
       const node = e.target;
-      const scaleX = node.scaleX();
-      const scaleY = node.scaleY();
-
-      const newWidth = Math.max(20, node.width() * scaleX);
-      const newHeight = Math.max(20, node.height() * scaleY);
+      const element = useProjectStore.getState().project?.elements.find((el) => el.id === elementId);
+      // Flat photos draw their flip through the node's scale; other nodes
+      // (straightened-photo proxy, placeholder group) are never mirrored.
+      const isMirroredNode = node.getClassName() === 'Image';
+      const flipX = isMirroredNode && !!element?.flipX;
+      const flipY = isMirroredNode && !!element?.flipY;
+      // From the full matrix, not scaleX/scaleY: the Transformer re-describes
+      // a flipped node (see utils/transformCommit).
+      const frame = frameFromNodeMatrix(
+        node.getTransform().getMatrix() as unknown as Matrix,
+        node.width(),
+        node.height(),
+        flipX,
+        flipY,
+        MIN_TRANSFORM_SIZE
+      );
 
       // Imperatively sync the Konva node to the new committed state BEFORE
-      // React dispatches the state update. Otherwise the node has scale=1 but
-      // width/height still at the pre-resize value until React's commit syncs
-      // them — any paint in that window (combined with cleared cache) would
-      // render the image at its original pre-resize size for one frame.
-      node.scaleX(1);
-      node.scaleY(1);
-      node.width(newWidth);
-      node.height(newHeight);
+      // React dispatches the state update. Otherwise the node keeps the
+      // Transformer's scale until React's commit — and React skips props
+      // whose values didn't change (e.g. scaleX −1 → −1), so a decomposed
+      // node would never be put back. Any paint in that window (combined with
+      // cleared cache) would also show the pre-resize size for one frame.
+      node.setAttrs(canonicalNodeAttrs(frame, flipX, flipY));
 
       // Clear guides, anchor ref, and this transform's snap lines
       setActiveGuides([]);
       activeAnchorRef.current = null;
       transformSnapLinesRef.current = null;
 
-      updateElement(elementId, {
-        x: node.x(),
-        y: node.y(),
-        width: newWidth,
-        height: newHeight,
-        rotation: node.rotation(),
-      });
+      updateElement(elementId, frame);
     },
     [updateElement, setActiveGuides]
   );
@@ -2083,6 +2090,10 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
                       return newBox;
                     }}
                     rotateEnabled={true}
+                    // Dragging a handle past the opposite edge would mirror
+                    // the node — a state no element field describes. Flip has
+                    // its own command.
+                    flipEnabled={false}
                     rotationSnaps={[0, 90, 180, 270]}
                     rotationSnapTolerance={5}
                     onTransformStart={handleTransformStart}

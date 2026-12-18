@@ -10,10 +10,11 @@
     "tauri": "tauri",
     "validate:geometry": "node scripts/validate-geometry.mjs",
     "validate:undo": "node scripts/validate-undo.mjs",
-    "check": "tsc --noEmit && node scripts/validate-geometry.mjs && node scripts/validate-undo.mjs && node scripts/validate-viewport.mjs && node scripts/validate-loading.mjs && node scripts/validate-color.mjs",
+    "check": "tsc --noEmit && node scripts/validate-geometry.mjs && node scripts/validate-undo.mjs && node scripts/validate-viewport.mjs && node scripts/validate-loading.mjs && node scripts/validate-color.mjs && node scripts/validate-transform.mjs",
     "validate:viewport": "node scripts/validate-viewport.mjs",
     "validate:loading": "node scripts/validate-loading.mjs",
-    "validate:color": "node scripts/validate-color.mjs"
+    "validate:color": "node scripts/validate-color.mjs",
+    "validate:transform": "node scripts/validate-transform.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.1.1",
