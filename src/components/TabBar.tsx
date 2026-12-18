@@ -1,6 +1,9 @@
+import { useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { useTabsStore } from '../stores/tabsStore';
 import { useTaskStore, isTaskActive } from '../stores/taskStore';
+import { useShortcutsStore } from '../stores/shortcutsStore';
+import { PreferencesModal } from './PreferencesModal';
 import type { Tab } from '../types';
 
 const RING_RADIUS = 5;
@@ -41,22 +44,75 @@ function TabTaskIndicator({ projectId }: { projectId: string }) {
 
 export function TabBar() {
   const { tabs, activeTabId, setActiveTab, closeTab } = useTabsStore();
+  const stripRef = useRef<HTMLDivElement>(null);
 
-  // Only show tab bar if there are project tabs open
-  if (tabs.length <= 1) return null;
+  // Keep the active tab visible when it changes (e.g. a newly opened project
+  // lands past the right edge of an overflowing strip).
+  useEffect(() => {
+    const strip = stripRef.current;
+    if (!strip || !activeTabId) return;
+    const el = strip.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(activeTabId)}"]`);
+    el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activeTabId, tabs.length]);
+
+  // A plain mouse wheel scrolls the overflowing strip sideways.
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+    e.currentTarget.scrollLeft += e.deltaY;
+  };
 
   return (
-    <div className="flex items-center bg-theme-bg-secondary border-b border-theme-border h-9">
-      {tabs.map((tab) => (
-        <TabItem
-          key={tab.id}
-          tab={tab}
-          isActive={tab.id === activeTabId}
-          onClick={() => setActiveTab(tab.id)}
-          onClose={tab.type === 'project' ? () => closeTab(tab.id) : undefined}
-        />
-      ))}
+    <div className="flex items-stretch shrink-0 bg-theme-bg-secondary border-b border-theme-border h-9">
+      {/* Tabs scroll on overflow; the settings button sits outside the
+          scroller so no number of open projects can push it off-screen. */}
+      <div
+        ref={stripRef}
+        onWheel={handleWheel}
+        className="flex flex-1 min-w-0 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        {tabs.map((tab) => (
+          <TabItem
+            key={tab.id}
+            tab={tab}
+            isActive={tab.id === activeTabId}
+            onClick={() => setActiveTab(tab.id)}
+            onClose={tab.type === 'project' ? () => closeTab(tab.id) : undefined}
+          />
+        ))}
+      </div>
+      <PreferencesButton />
     </div>
+  );
+}
+
+function PreferencesButton() {
+  const [isOpen, setIsOpen] = useState(false);
+  const openShortcuts = useShortcutsStore((s) => s.setModalOpen);
+
+  return (
+    <>
+      <button
+        onClick={() => setIsOpen(true)}
+        className="shrink-0 flex items-center justify-center w-10 border-l border-theme-border text-theme-text-muted hover:text-theme-text hover:bg-theme-bg-tertiary transition-colors"
+        title="Preferences"
+        aria-label="Preferences"
+      >
+        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeWidth={1.5}
+            d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"
+          />
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+        </svg>
+      </button>
+      <PreferencesModal
+        isOpen={isOpen}
+        onClose={() => setIsOpen(false)}
+        onOpenShortcuts={() => openShortcuts(true)}
+      />
+    </>
   );
 }
 
@@ -72,9 +128,10 @@ function TabItem({ tab, isActive, onClick, onClose }: TabItemProps) {
 
   return (
     <div
+      data-tab-id={tab.id}
       onClick={onClick}
       className={clsx(
-        'group flex items-center gap-2 px-3 h-full border-r border-theme-border cursor-pointer',
+        'group shrink-0 flex items-center gap-2 px-3 h-full border-r border-theme-border cursor-pointer',
         'transition-colors',
         isActive
           ? 'bg-theme-bg text-theme-text'

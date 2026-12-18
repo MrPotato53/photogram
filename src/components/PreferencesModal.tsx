@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Modal, Button } from '../common';
+import { Modal, Button } from './common';
 import {
   usePreferencesStore,
   DEFAULT_PROJECT_UNLOAD_DELAY_SECONDS,
   MAX_PROJECT_UNLOAD_DELAY_SECONDS,
-} from '../../stores/preferencesStore';
-import { CANVAS_RESOLUTIONS } from '../../constants/canvasResolutions';
+} from '../stores/preferencesStore';
+import { CANVAS_RESOLUTIONS } from '../constants/canvasResolutions';
 import clsx from 'clsx';
 
 interface PreferencesModalProps {
