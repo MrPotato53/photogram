@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { AspectRatio, ProjectSummary } from '../types';
+import type { AspectRatio, Project, ProjectSummary, Template } from '../types';
 import {
   getAllProjects,
   createProject as apiCreateProject,
@@ -7,7 +7,11 @@ import {
   renameProject as apiRenameProject,
   restoreProjectApi,
   importMediaFiles,
+  updateProject as apiUpdateProject,
 } from '../services/tauri';
+import { usePreferencesStore } from './preferencesStore';
+import { buildFirstSlide } from '../utils/projectDefaults';
+import { getSlideWidth } from '../utils/designConstants';
 import { discardParkedSession, updateParkedProjects } from '../services/projectSessions';
 import { createUndoStack } from '../utils/undo/undoStack';
 
@@ -18,6 +22,29 @@ import { createUndoStack } from '../utils/undo/undoStack';
  */
 export const projectsUndoStack = createUndoStack();
 
+/**
+ * Give a freshly created project its starting slide (template frames) and
+ * the default background. Saved before media import, which edits the file.
+ */
+async function applyNewProjectDefaults(project: Project, template: Template | null): Promise<Project> {
+  const base = project.slides[0];
+  if (!base) return project;
+  const background = usePreferencesStore.getState().preferences.newProjectBackground;
+  const first = buildFirstSlide(base, template, background, getSlideWidth(project.aspectRatio));
+  if (first.elements.length === 0 && first.slide.backgroundColor === base.backgroundColor) return project;
+  try {
+    return await apiUpdateProject({
+      ...project,
+      slides: [first.slide, ...project.slides.slice(1)],
+      elements: [...project.elements, ...first.elements],
+    });
+  } catch (error) {
+    // The project exists already; open it blank rather than fail creation.
+    console.error('Failed to apply new-project defaults:', error);
+    return project;
+  }
+}
+
 interface ProjectsState {
   projects: ProjectSummary[];
   isLoading: boolean;
@@ -27,7 +54,9 @@ interface ProjectsState {
   createProject: (
     name: string,
     aspectRatio: AspectRatio,
-    mediaPaths?: string[]
+    mediaPaths?: string[],
+    /** Template the first slide starts from; null = blank. */
+    startingTemplate?: Template | null
   ) => Promise<string | null>;
   deleteProject: (id: string) => Promise<void>;
   renameProject: (id: string, newName: string) => Promise<void>;
@@ -51,9 +80,10 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
     }
   },
 
-  createProject: async (name, aspectRatio, mediaPaths) => {
+  createProject: async (name, aspectRatio, mediaPaths, startingTemplate = null) => {
     try {
-      const project = await apiCreateProject(name, aspectRatio);
+      const created = await apiCreateProject(name, aspectRatio);
+      const project = await applyNewProjectDefaults(created, startingTemplate);
 
       // Import media if provided
       if (mediaPaths && mediaPaths.length > 0) {

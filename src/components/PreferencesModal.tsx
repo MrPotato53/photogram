@@ -6,6 +6,7 @@ import {
   MAX_PROJECT_UNLOAD_DELAY_SECONDS,
 } from '../stores/preferencesStore';
 import { CANVAS_RESOLUTIONS } from '../constants/canvasResolutions';
+import { NewProjectDefaults } from './NewProjectDefaults';
 import clsx from 'clsx';
 
 interface PreferencesModalProps {
@@ -88,6 +89,8 @@ export function PreferencesModal({ isOpen, onClose, onOpenShortcuts }: Preferenc
             </button>
           </div>
         </div>
+
+        <NewProjectDefaults />
 
         <div className="space-y-2">
           <label className="block text-sm font-medium text-theme-text-secondary">Canvas resolution</label>

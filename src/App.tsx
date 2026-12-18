@@ -17,8 +17,12 @@ export default function App() {
   const { tabs, activeTabId } = useTabsStore();
 
   useEffect(() => {
-    loadPreferences();
-    loadTemplates();
+    void Promise.all([loadPreferences(), loadTemplates()]).then(() => {
+      // Template undo history starts empty, so a default pointing at a
+      // deleted template can never come back now: drop it.
+      const { templates, error } = useTemplatesStore.getState();
+      if (!error) void usePreferencesStore.getState().pruneDefaultTemplates(templates);
+    });
   }, [loadPreferences, loadTemplates]);
 
   // Native menu → frontend bridge. The Photogram menu's "Keyboard Shortcuts…"

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Preferences } from '../types';
+import type { AspectRatio, Preferences, Template } from '../types';
 import { getPreferences, savePreferences } from '../services/tauri';
 import { useShortcutsStore } from './shortcutsStore';
 import { DEFAULT_CANVAS_RESOLUTION } from '../constants/canvasResolutions';
@@ -10,6 +10,21 @@ import {
   sanitizeColorList,
   withRecentColor,
 } from '../utils/color';
+import { DEFAULT_SLIDE_BACKGROUND } from '../utils/slideBackground';
+import {
+  pruneDefaultTemplates as pruneDefaultTemplateIds,
+  withDefaultTemplate,
+} from '../utils/projectDefaults';
+
+/** Apply and save; a failed save keeps the in-memory value (as elsewhere here). */
+async function persist(newPrefs: Preferences): Promise<void> {
+  usePreferencesStore.setState({ preferences: newPrefs });
+  try {
+    await savePreferences(newPrefs);
+  } catch (error) {
+    console.error('Failed to save preferences:', error);
+  }
+}
 
 export const DEFAULT_PROJECT_UNLOAD_DELAY_SECONDS = 30;
 /** Upper bound for the setting — a day. Beyond that it's "never", in effect. */
@@ -39,6 +54,22 @@ interface PreferencesState {
   addRecentColor: (color: string) => Promise<void>;
   /** Add `color` to the saved swatches, or remove it if already saved + persist. */
   toggleSavedColor: (color: string) => Promise<void>;
+  /** Background of new projects' first slide (white clears it) + persist. */
+  setNewProjectBackground: (color: string) => Promise<void>;
+  /** Starting template for new projects of `aspectRatio`; null = blank + persist. */
+  setDefaultTemplate: (aspectRatio: AspectRatio, templateId: string | null) => Promise<void>;
+  /** Drop starting-template defaults whose template is gone (app start only) + persist. */
+  pruneDefaultTemplates: (templates: Template[]) => Promise<void>;
+}
+
+/** Keep only string → string entries (the file on disk is untrusted). */
+function sanitizeTemplateDefaults(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object') return {};
+  return Object.fromEntries(
+    Object.entries(raw as Record<string, unknown>).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1] !== ''
+    )
+  );
 }
 
 /** The effective unload delay, with the default applied and range enforced. */
@@ -59,6 +90,7 @@ const defaultPreferences: Preferences = {
   projectUnloadDelaySeconds: DEFAULT_PROJECT_UNLOAD_DELAY_SECONDS,
   recentColors: [],
   savedColors: [],
+  defaultTemplateByRatio: {},
 };
 
 export const usePreferencesStore = create<PreferencesState>((set, get) => ({
@@ -84,6 +116,8 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
           prefs.projectUnloadDelaySeconds ?? defaultPreferences.projectUnloadDelaySeconds,
         recentColors: sanitizeColorList(prefs.recentColors, MAX_RECENT_COLORS),
         savedColors: sanitizeColorList(prefs.savedColors, MAX_SAVED_COLORS),
+        newProjectBackground: normalizeHex(prefs.newProjectBackground ?? '') ?? undefined,
+        defaultTemplateByRatio: sanitizeTemplateDefaults(prefs.defaultTemplateByRatio),
       };
       set({ preferences: merged, isLoading: false });
       applyTheme(merged.theme);
@@ -211,6 +245,30 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
     } catch (error) {
       console.error('Failed to save preferences:', error);
     }
+  },
+
+  setNewProjectBackground: async (color) => {
+    const norm = normalizeHex(color);
+    if (!norm) return;
+    const { newProjectBackground: _old, ...rest } = get().preferences;
+    const newPrefs: Preferences =
+      norm === DEFAULT_SLIDE_BACKGROUND ? rest : { ...rest, newProjectBackground: norm };
+    if (newPrefs.newProjectBackground === get().preferences.newProjectBackground) return;
+    await persist(newPrefs);
+  },
+
+  setDefaultTemplate: async (aspectRatio, templateId) => {
+    const prefs = get().preferences;
+    const next = withDefaultTemplate(prefs.defaultTemplateByRatio, aspectRatio, templateId);
+    if (next === prefs.defaultTemplateByRatio) return;
+    await persist({ ...prefs, defaultTemplateByRatio: next });
+  },
+
+  pruneDefaultTemplates: async (templates) => {
+    const prefs = get().preferences;
+    const next = pruneDefaultTemplateIds(prefs.defaultTemplateByRatio, templates);
+    if (next === prefs.defaultTemplateByRatio) return;
+    await persist({ ...prefs, defaultTemplateByRatio: next });
   },
 }));
 

@@ -5,7 +5,8 @@ import { updateProject, embedElementAsset } from '../services/tauri';
 import { getSlideWidth } from '../utils/designConstants';
 import { getSlideIndexFromCenter } from '../utils/slideUtils';
 import { getRotatedBounds } from '../utils/coordinates';
-import { inheritedBackground, templateSlideBackground } from '../utils/slideBackground';
+import { inheritedBackground } from '../utils/slideBackground';
+import { slideFromTemplate } from '../utils/templateSlide';
 import { useProjectStore } from './projectStore';
 import { useHistoryStore } from './historyStore';
 import { useElementStore } from './elementStore';
@@ -94,37 +95,16 @@ export const useSlideStore = create<SlideState>((set, get) => ({
     // Maximum 20 slides
     if (project.slides.length >= 20) return;
 
-    const designWidth = getSlideWidth(project.aspectRatio);
     const newSlideIndex = project.slides.length;
-    const slideOffsetX = newSlideIndex * designWidth;
-
-    // Create new slide
-    const newSlide: Slide = {
-      id: uuidv4(),
-      order: newSlideIndex,
-      ...templateSlideBackground(template, project.slides[project.slides.length - 1]),
-    };
-
-    // Convert template elements to project elements with proper positioning
-    // Template elements have positions relative to a single slide (0 to designWidth)
-    // We need to offset them to the new slide's position
     const maxZIndex = project.elements.length > 0
       ? Math.max(...project.elements.map((el) => el.zIndex))
       : -1;
-
-    const newElements = template.elements.map((templateEl, index) => ({
-      id: uuidv4(),
-      type: templateEl.type as 'photo' | 'placeholder',
-      x: templateEl.x + slideOffsetX, // Offset to new slide position
-      y: templateEl.y,
-      width: templateEl.width,
-      height: templateEl.height,
-      rotation: templateEl.rotation,
-      scale: templateEl.scale,
-      locked: templateEl.locked,
-      ...(templateEl.border ? { border: { ...templateEl.border } } : {}),
-      zIndex: maxZIndex + 1 + index,
-    }));
+    const { slide: newSlide, elements: newElements } = slideFromTemplate(template, {
+      slideIndex: newSlideIndex,
+      designWidth: getSlideWidth(project.aspectRatio),
+      previousSlide: project.slides[project.slides.length - 1],
+      baseZIndex: maxZIndex + 1,
+    });
 
     const updatedProject = {
       ...project,

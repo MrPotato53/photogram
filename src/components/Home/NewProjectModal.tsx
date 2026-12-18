@@ -3,18 +3,34 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { Modal, Button, Input, Select } from '../common';
 import { ASPECT_RATIOS, getResolution } from '../../constants/aspectRatios';
 import { usePreferencesStore } from '../../stores/preferencesStore';
-import type { AspectRatio } from '../../types';
+import type { AspectRatio, Template } from '../../types';
+import { useTemplatesStore } from '../../stores/templatesStore';
+import { TemplateFrames } from '../common/TemplateFrames';
+import { DESIGN_HEIGHT } from '../../utils/designConstants';
+import {
+  firstSlideBackground,
+  ratioKey,
+  resolveDefaultTemplate,
+  templateMatchesRatio,
+} from '../../utils/projectDefaults';
 import { createUndoStack } from '../../utils/undo/undoStack';
 import { useUndoStackScope } from '../../hooks/undo/useUndoScope';
 
 interface NewProjectModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onCreate: (name: string, aspectRatio: AspectRatio, mediaPaths: string[]) => void;
+  onCreate: (
+    name: string,
+    aspectRatio: AspectRatio,
+    mediaPaths: string[],
+    startingTemplate: Template | null
+  ) => void;
   existingNames: string[];
 }
 
 const CUSTOM_KEY = 'custom';
+// Starting-slide dropdown value for a blank first slide.
+const BLANK_START = '';
 
 // Default selection — Portrait (4:5) is the most common IG feed format, so
 // keep it as the initial pick even though Square sorts first in the list.
@@ -65,6 +81,12 @@ export function NewProjectModal({ isOpen, onClose, onCreate, existingNames }: Ne
   const [forceCustom, setForceCustom] = useState(false);
   const [mediaPaths, setMediaPaths] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  // Starting slide picked for this project, remembered with the ratio it was
+  // picked for: changing the ratio falls back to that ratio's default.
+  const [startPick, setStartPick] = useState<{ ratio: string; templateId: string } | null>(null);
+  const templates = useTemplatesStore((s) => s.templates);
+  const templateDefaults = usePreferencesStore((s) => s.preferences.defaultTemplateByRatio);
+  const newProjectBackground = usePreferencesStore((s) => s.preferences.newProjectBackground);
 
   const trimmedName = name.trim();
   const isDuplicate = existingNames.some(
@@ -189,7 +211,7 @@ export function NewProjectModal({ isOpen, onClose, onCreate, existingNames }: Ne
     if (!isValid) return;
     setIsLoading(true);
     try {
-      await onCreate(trimmedName, getCurrentRatio(), mediaPaths);
+      await onCreate(trimmedName, getCurrentRatio(), mediaPaths, startingTemplate);
       handleClose();
     } finally {
       setIsLoading(false);
@@ -204,10 +226,25 @@ export function NewProjectModal({ isOpen, onClose, onCreate, existingNames }: Ne
     setCustomHeight('5');
     setForceCustom(false);
     setMediaPaths([]);
+    setStartPick(null);
     onClose();
   };
 
   const resolution = getResolution(getCurrentRatio());
+
+  const currentRatioKey = ratioKey({ width, height });
+  const ratioTemplates = templates.filter((t) => templateMatchesRatio(t, { width, height }));
+  const defaultTemplate = resolveDefaultTemplate(templateDefaults, templates, { width, height });
+  const startingId =
+    startPick?.ratio === currentRatioKey ? startPick.templateId : defaultTemplate?.id ?? BLANK_START;
+  const startingTemplate = ratioTemplates.find((t) => t.id === startingId) ?? null;
+  const startingOptions = [
+    { value: BLANK_START, label: defaultTemplate ? 'Blank' : 'Blank (default)' },
+    ...ratioTemplates.map((t) => ({
+      value: t.id,
+      label: t.id === defaultTemplate?.id ? `${t.name} (default)` : t.name,
+    })),
+  ];
 
   // Scale the preview rectangle to fit the bounds box while preserving ratio.
   const ratioValue = width / height;
@@ -310,15 +347,32 @@ export function NewProjectModal({ isOpen, onClose, onCreate, existingNames }: Ne
           </div>
         )}
 
-        {/* Aspect ratio preview — white rectangle scaled to the chosen ratio */}
+        {ratioTemplates.length > 0 && (
+          <Select
+            label="Starting Slide"
+            options={startingOptions}
+            value={startingTemplate?.id ?? BLANK_START}
+            onChange={(e) => setStartPick({ ratio: currentRatioKey, templateId: e.target.value })}
+          />
+        )}
+
+        {/* Preview of the first slide, scaled to the chosen ratio */}
         <div
           className="flex items-center justify-center rounded-md bg-theme-bg border border-theme-border"
           style={{ height: PREVIEW_MAX_H + 24 }}
         >
           <div
-            className="bg-white rounded-sm shadow-md transition-all duration-150"
-            style={{ width: previewW, height: previewH }}
-          />
+            className="relative overflow-hidden rounded-sm shadow-md transition-all duration-150"
+            style={{
+              width: previewW,
+              height: previewH,
+              backgroundColor: firstSlideBackground(startingTemplate, newProjectBackground),
+            }}
+          >
+            {startingTemplate && (
+              <TemplateFrames template={startingTemplate} scale={previewH / DESIGN_HEIGHT} />
+            )}
+          </div>
         </div>
 
         <div className="text-xs text-theme-text-muted text-center -mt-2">

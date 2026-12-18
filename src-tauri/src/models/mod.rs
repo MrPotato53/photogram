@@ -281,6 +281,13 @@ pub struct Preferences {
     pub recent_colors: Vec<String>,
     #[serde(default)]
     pub saved_colors: Vec<String>,
+    // Background of a new project's first slide (hex). None = white.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_project_background: Option<String>,
+    // Starting slide of new projects per aspect ratio: "WxH" → template id.
+    // Resolved at creation, so a deleted template just means a blank start.
+    #[serde(default)]
+    pub default_template_by_ratio: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -307,6 +314,8 @@ impl Preferences {
             project_unload_delay_seconds: None,
             recent_colors: Vec::new(),
             saved_colors: Vec::new(),
+            new_project_background: None,
+            default_template_by_ratio: std::collections::HashMap::new(),
         }
     }
 }

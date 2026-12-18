@@ -6,6 +6,10 @@ import { useTemplatesStore, templatesUndoStack } from '../../../stores/templates
 import { useClickFocusedUndoStackScope } from '../../../hooks/undo/useUndoScope';
 import type { Template } from '../../../types';
 import { ContextMenu, ContextMenuItem } from '../../common/ContextMenu';
+import { TemplateFrames } from '../../common/TemplateFrames';
+import { StarIcon } from '../../common/icons';
+import { usePreferencesStore } from '../../../stores/preferencesStore';
+import { isDefaultTemplate } from '../../../utils/projectDefaults';
 
 import { DESIGN_HEIGHT, getSlideWidth } from '../../../utils/designConstants';
 const MAX_SLIDES = 20;
@@ -14,6 +18,8 @@ const DRAG_THRESHOLD = 5;
 interface TemplatePreviewProps {
   template: Template;
   designWidth: number;
+  /** Starting slide for new projects of this ratio (shows a star). */
+  isDefault: boolean;
   onDoubleClick: () => void;
   onContextMenu: (e: React.MouseEvent) => void;
   isDragging: boolean;
@@ -24,6 +30,7 @@ interface TemplatePreviewProps {
 function TemplatePreview({
   template,
   designWidth,
+  isDefault,
   onDoubleClick,
   onContextMenu,
   isDragging,
@@ -56,22 +63,16 @@ function TemplatePreview({
         <div className="absolute right-0 top-0 bottom-0 w-0.5 bg-blue-500 translate-x-1.5 z-20 rounded-full shadow-[0_0_4px_rgba(59,130,246,0.5)]" />
       )}
 
-      {/* Render placeholder rectangles for each element */}
-      {template.elements.map((el) => (
+      <TemplateFrames template={template} scale={scale} />
+
+      {isDefault && (
         <div
-          key={el.id}
-          className="absolute bg-gray-300 border border-gray-400"
-          style={{
-            left: el.x * scale,
-            top: el.y * scale,
-            width: el.width * scale,
-            height: el.height * scale,
-            transform: `rotate(${el.rotation}deg)`,
-            // Square border outside the slot, scaled with the preview.
-            boxShadow: el.border ? `0 0 0 ${el.border.width * scale}px ${el.border.color}` : undefined,
-          }}
-        />
-      ))}
+          className="absolute top-0.5 left-0.5 p-0.5 rounded bg-black/60 text-amber-400"
+          title="Starting slide for new projects"
+        >
+          <StarIcon filled className="w-2.5 h-2.5" />
+        </div>
+      )}
 
       {/* Template name */}
       <div className="absolute bottom-0 left-0 right-0 px-1 py-0.5 bg-black/60 text-white text-[9px] truncate">
@@ -96,6 +97,8 @@ export function TemplatesPanel() {
   // after the user last clicked inside this panel; otherwise ⌘Z is the canvas's.
   const panelRef = useRef<HTMLDivElement>(null);
   useClickFocusedUndoStackScope(panelRef, templatesUndoStack);
+  const templateDefaults = usePreferencesStore((s) => s.preferences.defaultTemplateByRatio);
+  const setDefaultTemplate = usePreferencesStore((s) => s.setDefaultTemplate);
   const [contextMenu, setContextMenu] = useState<{
     isOpen: boolean;
     position: { x: number; y: number };
@@ -270,6 +273,16 @@ export function TemplatesPanel() {
     setContextMenu({ ...contextMenu, isOpen: false });
   }, [contextMenu, deleteTemplate]);
 
+  const contextTemplate = matchingTemplates.find((t) => t.id === contextMenu.templateId) ?? null;
+
+  const handleToggleDefault = useCallback(() => {
+    if (contextTemplate) {
+      const isDefault = isDefaultTemplate(templateDefaults, contextTemplate);
+      void setDefaultTemplate(contextTemplate.aspectRatio, isDefault ? null : contextTemplate.id);
+    }
+    setContextMenu({ ...contextMenu, isOpen: false });
+  }, [contextMenu, contextTemplate, templateDefaults, setDefaultTemplate]);
+
   const handleStartRename = useCallback(() => {
     if (contextMenu.templateId) {
       const template = templates.find((t) => t.id === contextMenu.templateId);
@@ -378,6 +391,7 @@ export function TemplatesPanel() {
               key={template.id}
               template={template}
               designWidth={designWidth}
+              isDefault={isDefaultTemplate(templateDefaults, template)}
               onDoubleClick={() => handleAddSlideWithTemplate(template)}
               onContextMenu={(e) => handleContextMenu(e, template.id)}
               isDragging={draggedTemplateId === template.id}
@@ -412,6 +426,11 @@ export function TemplatesPanel() {
           }}
         >
           Add Slide with Template
+        </ContextMenuItem>
+        <ContextMenuItem onClick={handleToggleDefault}>
+          {contextTemplate && isDefaultTemplate(templateDefaults, contextTemplate)
+            ? 'Stop Using for New Projects'
+            : 'Use for New Projects'}
         </ContextMenuItem>
         <ContextMenuItem onClick={handleStartRename}>
           Rename

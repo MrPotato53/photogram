@@ -155,6 +155,14 @@ export interface Preferences {
   // most-recent-first and capped at MAX_RECENT_COLORS.
   recentColors: string[];
   savedColors: string[];
+  // Background of a new project's first slide (hex). Absent = white.
+  // Applies when the starting slide is blank or a template without its own
+  // colour.
+  newProjectBackground?: string;
+  // Starting slide of new projects, per aspect ratio: ratioKey ("WxH") →
+  // template id. Resolved when a project is created, so a deleted template
+  // means a blank start, and undoing the delete brings the default back.
+  defaultTemplateByRatio: Record<string, string>;
 }
 
 export type SortOption = {

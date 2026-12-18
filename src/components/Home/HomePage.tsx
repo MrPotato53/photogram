@@ -10,7 +10,7 @@ import { RenameModal } from './RenameModal';
 import { KeyboardShortcutsModal } from '../KeyboardShortcutsModal';
 import { ConfirmDialog, Select } from '../common';
 import { useShortcutsStore } from '../../stores/shortcutsStore';
-import type { AspectRatio } from '../../types';
+import type { AspectRatio, Template } from '../../types';
 
 const SORT_OPTIONS = [
   { value: 'accessedAt', label: 'Recently Accessed' },
@@ -84,9 +84,10 @@ export function HomePage() {
   const handleCreateProject = async (
     name: string,
     aspectRatio: AspectRatio,
-    mediaPaths: string[]
+    mediaPaths: string[],
+    startingTemplate: Template | null
   ) => {
-    const projectId = await createProject(name, aspectRatio, mediaPaths);
+    const projectId = await createProject(name, aspectRatio, mediaPaths, startingTemplate);
     if (projectId) {
       openProject(projectId, name);
     }

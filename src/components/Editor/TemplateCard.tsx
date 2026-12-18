@@ -3,6 +3,7 @@ import { Stage, Layer, Rect } from 'react-konva';
 import { getScaledBorderRect } from '../../utils/photoBorder';
 import { getTemplateBackground } from '../../utils/slideBackground';
 import type { Template } from '../../types';
+import { StarIcon } from '../common/icons';
 import { DESIGN_HEIGHT } from '../../utils/designConstants';
 
 const PREVIEW_HEIGHT = 200;
@@ -66,6 +67,9 @@ interface TemplateCardProps {
   onCommitRename: () => void;
   onCancelRename: () => void;
   onDelete: () => void;
+  /** Starting slide for new projects of this ratio. */
+  isDefault: boolean;
+  onToggleDefault: () => void;
   onMouseDown: (e: React.MouseEvent) => void;
 }
 
@@ -82,6 +86,8 @@ export function TemplateCard({
   onCommitRename,
   onCancelRename,
   onDelete,
+  isDefault,
+  onToggleDefault,
   onMouseDown,
 }: TemplateCardProps) {
   const previewWidth = (PREVIEW_HEIGHT * template.aspectRatio.width) / template.aspectRatio.height;
@@ -120,6 +126,24 @@ export function TemplateCard({
         <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6" />
         </svg>
+      </button>
+
+      <button
+        type="button"
+        title={isDefault ? 'Starting slide for new projects (click to stop)' : 'Use for new projects'}
+        aria-label={isDefault ? `Stop using ${template.name} for new projects` : `Use ${template.name} for new projects`}
+        aria-pressed={isDefault}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleDefault();
+        }}
+        onDoubleClick={(e) => e.stopPropagation()}
+        className={`absolute top-3 left-3 z-10 p-1 rounded-md bg-gray-900/80 hover:bg-gray-900 transition-opacity ${
+          isDefault ? 'text-amber-400' : 'text-gray-300 hover:text-amber-400 opacity-0 group-hover:opacity-100'
+        }`}
+      >
+        <StarIcon filled={isDefault} className="w-3.5 h-3.5" />
       </button>
 
       <div

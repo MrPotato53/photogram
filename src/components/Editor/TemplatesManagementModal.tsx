@@ -3,6 +3,8 @@ import type { AspectRatio } from '../../types';
 import { useTemplatesStore, templatesUndoStack } from '../../stores/templatesStore';
 import { useUndoStackScope } from '../../hooks/undo/useUndoScope';
 import { TemplateCard } from './TemplateCard';
+import { usePreferencesStore } from '../../stores/preferencesStore';
+import { isDefaultTemplate } from '../../utils/projectDefaults';
 
 const DRAG_THRESHOLD = 5;
 
@@ -32,6 +34,8 @@ export function TemplatesManagementModal({
   } = useTemplatesStore();
 
   const matchingTemplates = getTemplatesForAspectRatio(aspectRatio);
+  const templateDefaults = usePreferencesStore((s) => s.preferences.defaultTemplateByRatio);
+  const setDefaultTemplate = usePreferencesStore((s) => s.setDefaultTemplate);
 
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState<RenameDraft | null>(null);
@@ -289,7 +293,7 @@ export function TemplatesManagementModal({
           ) : (
             <>
               <p className="text-xs text-gray-500 mb-3">
-                Click a selected template's name (or press Return) to rename. Drag to reorder. Press Delete to remove.
+                Click a selected template's name (or press Return) to rename. Drag to reorder. Press Delete to remove. Star one to start new projects with it.
               </p>
               <div ref={gridRef} className="flex flex-wrap gap-3 px-2">
                 {matchingTemplates.map((template) => (
@@ -312,6 +316,13 @@ export function TemplatesManagementModal({
                     onCommitRename={commitRename}
                     onCancelRename={cancelRename}
                     onDelete={() => handleDeleteTemplate(template.id)}
+                    isDefault={isDefaultTemplate(templateDefaults, template)}
+                    onToggleDefault={() =>
+                      void setDefaultTemplate(
+                        template.aspectRatio,
+                        isDefaultTemplate(templateDefaults, template) ? null : template.id
+                      )
+                    }
                     onMouseDown={(e) => handleMouseDown(e, template.id)}
                   />
                 ))}

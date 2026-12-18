@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
-import { usePreferencesStore } from '../../stores/preferencesStore';
+import { useRecordColorOnClose } from '../../hooks/useRecordColorOnClose';
 import { useColorPopoverStore, COLOR_POPOVER_TRIGGER_ATTR } from '../../stores/colorPopoverStore';
 import { ColorPicker } from '../common/ColorPicker';
 import { NumberInput } from '../common/NumberInput';
@@ -28,24 +28,6 @@ export function ColorPopoverHost() {
     <SlideBackgroundPopover key={`slide:${target.slideIndex}`} slideIndex={target.slideIndex} />
   ) : (
     <BorderPopover key={`border:${target.elementId}`} elementId={target.elementId} />
-  );
-}
-
-/**
- * When the popover closes, add the colour it was left on to the recent list
- * — once, and only if it changed. Recording every pick made the list fill up
- * with colours passed through while searching.
- */
-function useRecordColorOnClose(color: string | undefined) {
-  const initialRef = useRef(color);
-  const latestRef = useRef(color);
-  latestRef.current = color;
-  useEffect(
-    () => () => {
-      const final = latestRef.current;
-      if (final && final !== initialRef.current) void usePreferencesStore.getState().addRecentColor(final);
-    },
-    []
   );
 }
 
