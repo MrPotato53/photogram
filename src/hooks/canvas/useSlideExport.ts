@@ -42,7 +42,7 @@ export function useSlideExport({ stageRef, project, scale }: UseSlideExportProps
         }
       }
 
-      // The Layer has an x/y offset (stageOverflow) and a scale that includes both
+      // The Layer has an x/y offset (viewport window offset) and a scale that includes both
       // the design-to-canvas ratio and the user's zoom level.
       // stage.toDataURL x/y/width/height are in stage pixel coordinates.
       // We read the layer's actual transform so the capture is correct at any zoom level.

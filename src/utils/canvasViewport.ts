@@ -8,10 +8,10 @@
  * (pixel cost ∝ zoom²), it covers the visible window plus an overscan margin,
  * and the Layer is shifted so content lines up with the DOM underneath.
  *
- * "Virtual stage" coordinates are the coordinates the old full-size Stage
- * used: origin at the top-left of the canvas content minus STAGE_OVERFLOW.
- * A StageWindow is the part of the StageBounds the real Stage covers; it may
- * lie left of / above that origin (off-canvas borders and handles).
+ * "Virtual stage" coordinates have their origin at the top-left of the
+ * slides at the current zoom. A StageWindow is the part of the StageBounds
+ * the real Stage covers; it may lie left of / above that origin (off-canvas
+ * borders and handles).
  *
  * Konva still draws everything at the real zoom (Layer scale), so all the
  * zoom-invariant UI (fixed-size Transformer anchors, constant-width outlines,
@@ -41,11 +41,9 @@ export const VIEWPORT_OVERSCAN_RATIO = 0.25;
 export const VIEWPORT_OVERSCAN_MIN = 160;
 
 /**
- * The region the Stage may cover, in virtual-stage coordinates. It can start
- * left of / above the virtual origin: it is the old handle box (canvas plus
- * STAGE_OVERFLOW) united with the scroll container's scrollable area, so
- * off-canvas borders and handles draw anywhere the user can see, while the
- * Stage never sticks out past content that already sets the scroll extent.
+ * The region the Stage may cover, in virtual-stage coordinates: the whole
+ * scroll content (useCanvasViewport), so off-canvas borders and handles draw
+ * anywhere the user can scroll to. It starts left of / above the origin.
  */
 export interface StageBounds {
   x: number;

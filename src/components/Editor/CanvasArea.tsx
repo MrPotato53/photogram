@@ -76,28 +76,31 @@ interface CanvasAreaProps {
 
 const MAX_SLIDES = 20;
 
-// Guaranteed handle buffer around the canvas, part of the area the Konva
-// Stage may cover. The Stage is viewport-sized (utils/canvasViewport) and
-// also extends across the scroll container's whole scrollable area, so a
-// photo dragged off the slides keeps its border and Transformer handles
-// visible and interactive anywhere on screen — at no extra pixel cost, since
-// the Stage never exceeds the visible window plus overscan. This buffer only
-// matters where the scroll area is tighter than it: it keeps the rotation
-// knob (50px) reachable past the canvas edge when zoomed in.
-// The scroll container is extended vertically beyond the viewport (negative
-// top/bottom inset, matched by paddingTop/paddingBottom = STAGE_OVERFLOW)
-// and clipped by the outer container's overflow-hidden, so the buffer lives
-// inside scroll padding and never inflates scrollHeight at default zoom.
-const STAGE_OVERFLOW = 60;
+// Scroll layout (see render): the scroll content is sized by layout alone
+// (canvas + margins, never smaller than the viewport) and clips its
+// children, so the absolutely positioned Konva Stage can never change the
+// scroll extent. The Stage may cover any part of that content
+// (useCanvasViewport), which is exactly the area the user can scroll to.
 
-// Extra paddingTop above STAGE_OVERFLOW. Reserved exclusively for the slide
-// number tags ({CanvasSlideIndicators} renders at -20 from stageContainer
-// top, so anything less than ~24 here would clip them at default zoom).
+// Margin above the canvas. Reserved for the slide number tags
+// ({CanvasSlideIndicators} renders at -20 from stageContainer top, so
+// anything less than ~24 here would clip them at default zoom).
 const SLIDE_INDICATOR_GUTTER = 30;
+
+// Horizontal margin either side of the slides (stageContainer padding).
+const CANVAS_SIDE_MARGIN = 24;
+
+// Add-slide buttons (w-8) sit this far right of the last slide. Extra room
+// reserved right of the slides' side margin so the buttons get that same
+// margin to the window edge: (gap + button + margin) - margin.
+const ADD_SLIDE_BUTTONS_GAP = 8;
+const ADD_SLIDE_BUTTON_SIZE = 32;
+const ADD_SLIDE_BUTTONS_RESERVE = ADD_SLIDE_BUTTONS_GAP + ADD_SLIDE_BUTTON_SIZE;
 
 export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideThumbnail, onRenderSlideForPreview }: CanvasAreaProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const scrollContentRef = useRef<HTMLDivElement>(null);
   const stageContainerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<Konva.Stage>(null);
   const transformerRef = useRef<Konva.Transformer>(null);
@@ -522,16 +525,15 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
     const updateCanvasSize = () => {
       if (!containerRef.current) return;
 
-      const container = containerRef.current;
-      const containerHeight = container.clientHeight;
+      // Floor of the real height: clientHeight rounds, so a fractional
+      // viewport could leave the canvas a sub-pixel too tall to fit.
+      const containerHeight = Math.floor(containerRef.current.getBoundingClientRect().height);
 
       const targetRatio = aspectRatio.width / aspectRatio.height;
 
       // Canvas fills the viewport vertically at default zoom, minus the
       // SLIDE_INDICATOR_GUTTER reserved at the top for the slide number
-      // tags. The Stage's handle-rendering buffer is absorbed by
-      // scrollContainer's padding (which lives outside the viewport via
-      // negative inset — see render).
+      // tags.
       const height = Math.max(200, containerHeight - SLIDE_INDICATOR_GUTTER);
       const width = height * targetRatio;
 
@@ -1870,36 +1872,24 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
 
   const totalCanvasWidth = numSlides * canvasSize.width;
 
-  const stageOverflow = STAGE_OVERFLOW;
-
-  // Konva Stage covers only the visible window (+ overscan) of this
-  // virtual stage; see utils/canvasViewport.
-  const virtualStageWidth = totalCanvasWidth * zoomLevel + 2 * stageOverflow;
-  const virtualStageHeight = canvasSize.height * zoomLevel + 2 * stageOverflow;
+  // Konva Stage covers only the visible window (+ overscan) of the scroll
+  // content; see utils/canvasViewport. Virtual origin = canvas top-left.
   const { windowRef: stageWindowRef, sync: syncViewport } = useCanvasViewport({
     viewportRef: containerRef,
     scrollContainerRef,
+    scrollContentRef,
     stageContainerRef,
     stageRef,
-    originLeft: 24 - stageOverflow,
-    originTop: -stageOverflow,
-    virtualWidth: virtualStageWidth,
-    virtualHeight: virtualStageHeight,
-    stageOverflow,
+    originLeft: CANVAS_SIDE_MARGIN,
+    originTop: 0,
   });
   viewportSyncRef.current = syncViewport;
   const stageWindow = stageWindowRef.current ?? {
     x: 0,
     y: 0,
-    width: virtualStageWidth,
-    height: virtualStageHeight,
+    width: totalCanvasWidth * zoomLevel,
+    height: canvasSize.height * zoomLevel,
   };
-
-  // Check if content should be centered (when it doesn't overflow)
-  const containerWidth = containerRef.current?.clientWidth || 0;
-  const containerHeight = containerRef.current?.clientHeight || 0;
-  const contentFitsWidth = totalCanvasWidth * zoomLevel + 48 < containerWidth;
-  const contentFitsHeight = canvasSize.height * zoomLevel <= containerHeight;
 
   return (
     <div
@@ -1907,36 +1897,41 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
       className="absolute inset-0 overflow-hidden"
       onContextMenu={handleContextMenu}
     >
-      {/* Scroll container extends STAGE_OVERFLOW px above/below the viewport
-          (negative top/bottom inset), matched by paddingTop/paddingBottom.
-          The outer container's overflow-hidden clips the overhang, so the
-          Stage's handle buffer renders inside scroll padding without ever
-          inflating scrollHeight at default zoom. Scrollbar hidden because
-          its track would otherwise be clipped at top/bottom; horizontal
-          scrolling is preserved via mouse wheel / pan. */}
+      {/* Scrollbar hidden; scrolling is by wheel / trackpad / pan. No
+          elastic overscroll: the rubber-band pulled the canvas past its
+          edges (phantom space) and the Stage window chased it. */}
       <div
         ref={scrollContainerRef}
-        className={`absolute overflow-auto flex ${contentFitsHeight ? 'items-center' : 'items-start'} ${contentFitsWidth ? 'justify-center' : ''} [scrollbar-width:none] [&::-webkit-scrollbar]:hidden`}
-        style={{
-          top: -stageOverflow,
-          bottom: -stageOverflow,
-          left: 0,
-          right: 0,
-          // Extra top gutter is asymmetric on purpose: it reserves room
-          // for the slide number indicators which render above the canvas.
-          paddingTop: stageOverflow + SLIDE_INDICATOR_GUTTER,
-          paddingBottom: stageOverflow,
-        }}
+        className="absolute inset-0 overflow-auto overscroll-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
+        {/* Scroll content: canvas plus margins, at least the viewport's size
+            (so the canvas centres when it fits, and never overflows to an
+            unreachable side). overflow: clip keeps the Stage, which is
+            absolutely positioned inside, from adding scroll extent. */}
+        <div
+          ref={scrollContentRef}
+          className="relative flex"
+          style={{
+            width: 'max-content',
+            minWidth: '100%',
+            minHeight: '100%',
+            paddingTop: SLIDE_INDICATOR_GUTTER,
+            paddingRight: ADD_SLIDE_BUTTONS_RESERVE,
+            overflow: 'clip',
+          }}
+        >
         <div
           ref={stageContainerRef}
           className="relative"
           style={{
-            width: totalCanvasWidth * zoomLevel + 48,
+            width: totalCanvasWidth * zoomLevel + 2 * CANVAS_SIDE_MARGIN,
             height: canvasSize.height * zoomLevel,
-            paddingLeft: 24,
-            paddingRight: 24,
+            paddingLeft: CANVAS_SIDE_MARGIN,
+            paddingRight: CANVAS_SIDE_MARGIN,
             flexShrink: 0,
+            // Auto margins centre in the free space and collapse to 0 when
+            // there is none (unlike align-items: center, which overflows).
+            margin: 'auto',
           }}
         >
           {/* Slide number indicators */}
@@ -1986,8 +1981,8 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
               <Layer
                 scaleX={scale * zoomLevel}
                 scaleY={scale * zoomLevel}
-                x={stageOverflow - stageWindow.x}
-                y={stageOverflow - stageWindow.y}
+                x={-stageWindow.x}
+                y={-stageWindow.y}
               >
                 {/* Slide background colours */}
                 <CanvasSlideBackgrounds
@@ -2147,7 +2142,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
             <div
               className="absolute flex flex-col gap-2"
               style={{
-                left: 24 + totalCanvasWidth * zoomLevel + 8,
+                left: CANVAS_SIDE_MARGIN + totalCanvasWidth * zoomLevel + ADD_SLIDE_BUTTONS_GAP,
                 top: (canvasSize.height * zoomLevel) / 2 - 36,
               }}
             >
@@ -2193,6 +2188,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
               </button>
             </div>
           )}
+        </div>
         </div>
       </div>
 

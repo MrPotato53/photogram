@@ -116,7 +116,7 @@ export function CanvasCropToolbar({
     // z-50 clears the Konva Stage, which is lifted to zIndex 40 during crop
     // so the rotation dial paints above the slide tabs. At the toolbar's old
     // z-10 the Stage covered it and swallowed every click on these buttons —
-    // the canvas overhangs this strip because of its stageOverflow padding.
+    // the Stage covers this strip too (it spans the whole visible window).
     <div className="absolute top-12 left-1/2 -translate-x-1/2 flex items-center gap-1 px-2 py-1 bg-gray-900/90 backdrop-blur-sm rounded-lg shadow-lg z-50">
       <span className="text-xs text-gray-400 mr-1">Ratio:</span>
       {[

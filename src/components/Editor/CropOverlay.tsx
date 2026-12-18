@@ -117,7 +117,7 @@ export function CropOverlay({
     cropCanvasY: number;
     // Layer scale at drag start (needed because dragBoundFunc works in screen coords)
     layerScale: number;
-    // Layer x/y offset at drag start (stageOverflow) - needed for correct stage coord conversion
+    // Layer x/y offset at drag start (viewport window offset) - needed for correct stage coord conversion
     layerX: number;
     layerY: number;
   } | null>(null);
@@ -1352,7 +1352,7 @@ export function CropOverlay({
           if (!start) return pos;
 
           const scale = start.layerScale;
-          // Layer has an x/y offset (stageOverflow) that must be included when converting
+          // Layer has an x/y offset (viewport window offset) that must be included when converting
           // design coordinates to stage coordinates: stageX = layerX + designX * scale
           const startXScreen = start.layerX + start.rectX * scale;
           const startYScreen = start.layerY + start.rectY * scale;

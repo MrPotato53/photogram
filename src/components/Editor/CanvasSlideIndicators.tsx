@@ -22,8 +22,8 @@ export function CanvasSlideIndicators({
       {slides.map((_, index) => (
         <div
           key={index}
-          // z-30 lifts the tag above the Konva Stage, whose transparent
-          // overflow buffer (top: -STAGE_OVERFLOW) is a later DOM sibling and
+          // z-30 lifts the tag above the Konva Stage, which covers the
+          // gutter above the slides too and is a later DOM sibling, so it
           // would otherwise intercept hover/click over these -top-5 tags.
           className="absolute -top-5 z-30 group"
           style={{

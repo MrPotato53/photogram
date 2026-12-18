@@ -3,7 +3,6 @@ import type { RefObject } from 'react';
 import type Konva from 'konva';
 import {
   computeStageWindow,
-  unionBounds,
   windowStillValid,
   type StageBounds,
   type StageWindow,
@@ -14,41 +13,37 @@ interface UseCanvasViewportOptions {
   /** The clipped, visible editing area. */
   viewportRef: RefObject<HTMLDivElement>;
   scrollContainerRef: RefObject<HTMLDivElement>;
-  /** Full-size DOM layout box the virtual stage is positioned inside. */
+  /**
+   * The scroll content: sized by layout alone and clipping everything
+   * inside it, so it sets the scroll extent and the Stage can never add to
+   * it. The Stage may cover any of it.
+   */
+  scrollContentRef: RefObject<HTMLDivElement>;
+  /** Positioned box the Stage is placed in (a child of scrollContent). */
   stageContainerRef: RefObject<HTMLDivElement>;
   stageRef: RefObject<Konva.Stage>;
-  /** Virtual stage origin relative to stageContainer's border box. */
+  /** Canvas top-left (the virtual origin) inside stageContainer. */
   originLeft: number;
   originTop: number;
-  /** Canvas plus the handle buffer at the current zoom (the old Stage size). */
-  virtualWidth: number;
-  virtualHeight: number;
-  /** Layer offset inside the virtual stage (the handle buffer). */
-  stageOverflow: number;
 }
 
 /**
- * The scroll container's scrollable area in virtual-stage coordinates.
- *
- * The Stage may cover any of it: borders and Transformer handles of a photo
- * dragged off the slides then draw wherever the user can see them, not just
- * within the fixed handle buffer. Staying inside it matters — the Stage is
- * absolutely positioned inside the scroll content, so extending past this
- * area would add scrollable empty space. Its size is set by the DOM layout
- * (never by the Stage, which stays inside it), so there is no feedback loop.
+ * The scroll content in virtual-stage coordinates (origin at the canvas
+ * top-left). Read from layout offsets, never from scrollWidth/scrollHeight:
+ * the content clips its children, so its box is independent of the Stage
+ * and there is no Stage → scroll extent → Stage feedback loop.
  */
-function scrollableArea(
-  scroller: HTMLDivElement | null,
-  originX: number,
-  originY: number
+function scrollContentBounds(
+  content: HTMLDivElement,
+  stageContainer: HTMLDivElement,
+  originLeft: number,
+  originTop: number
 ): StageBounds {
-  if (!scroller) return { x: 0, y: 0, width: 0, height: 0 };
-  const rect = scroller.getBoundingClientRect();
   return {
-    x: rect.left + scroller.clientLeft - scroller.scrollLeft - originX,
-    y: rect.top + scroller.clientTop - scroller.scrollTop - originY,
-    width: scroller.scrollWidth,
-    height: scroller.scrollHeight,
+    x: -(stageContainer.offsetLeft + originLeft),
+    y: -(stageContainer.offsetTop + originTop),
+    width: content.clientWidth,
+    height: content.clientHeight,
   };
 }
 
@@ -64,28 +59,28 @@ function scrollableArea(
 export function useCanvasViewport({
   viewportRef,
   scrollContainerRef,
+  scrollContentRef,
   stageContainerRef,
   stageRef,
   originLeft,
   originTop,
-  virtualWidth,
-  virtualHeight,
-  stageOverflow,
 }: UseCanvasViewportOptions) {
   const windowRef = useRef<StageWindow | null>(null);
   const appliedStageRef = useRef<Konva.Stage | null>(null);
   // Latest geometry for the scroll/resize listeners, which outlive renders.
-  const geometryRef = useRef({ originLeft, originTop, virtualWidth, virtualHeight, stageOverflow });
-  geometryRef.current = { originLeft, originTop, virtualWidth, virtualHeight, stageOverflow };
+  const originRef = useRef({ originLeft, originTop });
+  originRef.current = { originLeft, originTop };
 
   const sync = useCallback(() => {
     const stage = stageRef.current;
     const viewport = viewportRef.current;
+    const content = scrollContentRef.current;
     const stageContainer = stageContainerRef.current;
     const layer = stage?.getLayers()[0];
-    if (!stage || !viewport || !stageContainer || !layer) return;
-    const g = geometryRef.current;
-    if (g.virtualWidth <= 0 || g.virtualHeight <= 0) return;
+    if (!stage || !viewport || !content || !stageContainer || !layer) return;
+    const { originLeft: ox, originTop: oy } = originRef.current;
+    const bounds = scrollContentBounds(content, stageContainer, ox, oy);
+    if (bounds.width <= 0 || bounds.height <= 0) return;
     // A remounted Stage starts at its props, not at the last window.
     if (appliedStageRef.current !== stage) {
       appliedStageRef.current = stage;
@@ -94,18 +89,12 @@ export function useCanvasViewport({
 
     const viewRect = viewport.getBoundingClientRect();
     const boxRect = stageContainer.getBoundingClientRect();
-    const originX = boxRect.left + g.originLeft;
-    const originY = boxRect.top + g.originTop;
     const visible: VisibleRegion = {
-      x: viewRect.left - originX,
-      y: viewRect.top - originY,
+      x: viewRect.left - (boxRect.left + ox),
+      y: viewRect.top - (boxRect.top + oy),
       width: viewRect.width,
       height: viewRect.height,
     };
-    const bounds = unionBounds(
-      { x: 0, y: 0, width: g.virtualWidth, height: g.virtualHeight },
-      scrollableArea(scrollContainerRef.current, originX, originY)
-    );
     if (windowStillValid(windowRef.current, visible, bounds)) return;
 
     const next = computeStageWindow(visible, bounds);
@@ -113,9 +102,9 @@ export function useCanvasViewport({
     windowRef.current = next;
 
     const container = stage.container();
-    container.style.left = `${g.originLeft + next.x}px`;
-    container.style.top = `${g.originTop + next.y}px`;
-    layer.position({ x: g.stageOverflow - next.x, y: g.stageOverflow - next.y });
+    container.style.left = `${ox + next.x}px`;
+    container.style.top = `${oy + next.y}px`;
+    layer.position({ x: -next.x, y: -next.y });
     if (!prev || prev.width !== next.width || prev.height !== next.height) {
       // Resizing redraws every layer synchronously (Konva _resizeDOM).
       stage.size({ width: next.width, height: next.height });
@@ -123,10 +112,10 @@ export function useCanvasViewport({
       // Synchronous so the moved canvas and its new pixels hit the same paint.
       layer.draw();
     }
-  }, [stageRef, viewportRef, stageContainerRef, scrollContainerRef]);
+  }, [stageRef, viewportRef, scrollContentRef, stageContainerRef]);
 
   // After every render: zoom, slide count and window size all change the
-  // virtual stage. Cheap when nothing moved (two rect reads, early return).
+  // layout. Cheap when nothing moved (a few layout reads, early return).
   useLayoutEffect(() => {
     sync();
   });
