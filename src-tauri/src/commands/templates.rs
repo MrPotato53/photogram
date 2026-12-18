@@ -109,3 +109,15 @@ pub fn reorder_templates(app: AppHandle, template_ids: Vec<String>) -> Result<Ve
     Ok(reordered)
 }
 
+
+/// Overwrite the whole template library in one write. Undo/redo uses this to
+/// put back an exact earlier list (order, names and deleted entries included).
+#[command]
+pub fn replace_templates(app: AppHandle, templates: Vec<Template>) -> Result<Vec<Template>, String> {
+    let templates_path = get_templates_path(&app);
+    let json = serde_json::to_string_pretty(&templates)
+        .map_err(|e| format!("Failed to serialize templates: {}", e))?;
+    write_atomic(&templates_path, &json)
+        .map_err(|e| format!("Failed to save templates: {}", e))?;
+    Ok(templates)
+}

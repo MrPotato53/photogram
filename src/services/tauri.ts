@@ -24,6 +24,11 @@ export async function deleteProject(id: string): Promise<void> {
   return invoke('delete_project', { id });
 }
 
+/** Undo a delete: bring a trashed project back. Only works until the app restarts. */
+export async function restoreProjectApi(id: string): Promise<void> {
+  return invoke('restore_project', { id });
+}
+
 export async function renameProject(id: string, newName: string): Promise<Project> {
   return invoke('rename_project', { id, newName });
 }
@@ -122,6 +127,11 @@ export async function saveTemplate(template: Template): Promise<Template[]> {
 
 export async function deleteTemplateApi(templateId: string): Promise<Template[]> {
   return invoke('delete_template', { templateId });
+}
+
+/** Overwrite the whole template library (undo/redo restores exact lists). */
+export async function replaceTemplatesApi(templates: Template[]): Promise<Template[]> {
+  return invoke('replace_templates', { templates });
 }
 
 export async function reorderTemplates(templateIds: string[]): Promise<Template[]> {

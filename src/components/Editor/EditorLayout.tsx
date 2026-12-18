@@ -23,6 +23,8 @@ import type { ExportOptions } from '../../services/tauri';
 import { openProject, leaveProject } from '../../services/projectLifecycle';
 import { noteProjectChanged } from '../../services/projectThumbnail';
 import { startExport } from '../../services/exportRunner';
+import { undoEditor, redoEditor } from '../../hooks/useEditorHistory';
+import { useUndoScope } from '../../hooks/undo/useUndoScope';
 import { useEditorShortcuts } from '../../hooks/useEditorShortcuts';
 import { useSlideThumbnailPreload } from '../../hooks/useSlideThumbnailPreload';
 import { useShortcutsStore } from '../../stores/shortcutsStore';
@@ -31,7 +33,13 @@ interface EditorLayoutProps {
   projectId: string;
 }
 
+const EDITOR_UNDO_SCOPE = { undo: undoEditor, redo: redoEditor };
+
 export function EditorLayout({ projectId }: EditorLayoutProps) {
+  // The editor's undo scope: project history, or the crop-local stack while
+  // crop mode is open (useEditorHistory decides). Modals stack over it.
+  useUndoScope(EDITOR_UNDO_SCOPE);
+
   const project = useProjectStore((s) => s.project);
   const isLoading = useProjectStore((s) => s.isLoading);
   const error = useProjectStore((s) => s.error);

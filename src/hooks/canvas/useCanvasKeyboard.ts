@@ -19,8 +19,6 @@ interface UseCanvasKeyboardOptions {
   onRestoreCropState?: () => void;
   onCopy?: () => void;
   onPaste?: () => void;
-  onUndo?: () => void;
-  onRedo?: () => void;
   onDuplicate?: () => void;
   onBringForward?: (id: string) => void;
   onSendBackward?: (id: string) => void;
@@ -49,8 +47,6 @@ export function useCanvasKeyboard({
   onRestoreCropState,
   onCopy,
   onPaste,
-  onUndo,
-  onRedo,
   onDuplicate,
   onBringForward,
   onSendBackward,
@@ -84,26 +80,8 @@ export function useCanvasKeyboard({
         return;
       }
 
-      // Undo with Cmd/Ctrl + Z (without shift).
-      // Which history stack this reaches is decided by useEditorHistory —
-      // in crop mode it is the crop-local one, so adjusting the rectangle
-      // stays undoable without disturbing global project history.
-      if ((e.metaKey || e.ctrlKey) && e.key === 'z' && !e.shiftKey) {
-        e.preventDefault();
-        if (onUndo) {
-          onUndo();
-        }
-        return;
-      }
-
-      // Redo with Cmd/Ctrl + Shift + Z or Cmd/Ctrl + Y
-      if ((e.metaKey || e.ctrlKey) && ((e.key === 'z' && e.shiftKey) || e.key === 'y')) {
-        e.preventDefault();
-        if (onRedo) {
-          onRedo();
-        }
-        return;
-      }
+      // Undo/redo are not handled here: hooks/undo/useUndoShortcuts routes
+      // them to the active area's history (the editor registers its own).
 
       // Duplicate with Cmd/Ctrl + D
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'd') {
@@ -254,8 +232,6 @@ export function useCanvasKeyboard({
     onRestoreCropState,
     onCopy,
     onPaste,
-    onUndo,
-    onRedo,
     onDuplicate,
     onBringForward,
     onSendBackward,

@@ -1,85 +1,14 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
-import { Stage, Layer, Rect } from 'react-konva';
-import type { Template, AspectRatio } from '../../types';
-import { useTemplatesStore } from '../../stores/templatesStore';
-import { DESIGN_HEIGHT } from '../../utils/designConstants';
+import type { AspectRatio } from '../../types';
+import { useTemplatesStore, templatesUndoStack } from '../../stores/templatesStore';
+import { useUndoStackScope } from '../../hooks/undo/useUndoScope';
+import { TemplateCard } from './TemplateCard';
 
-const PREVIEW_HEIGHT = 200;
 const DRAG_THRESHOLD = 5;
 
-interface TemplateCardProps {
-  template: Template;
-  isSelected: boolean;
-  isDragging: boolean;
-  dropIndicator: 'left' | 'right' | null;
-  onSelect: () => void;
-  onDoubleClick: () => void;
-  onMouseDown: (e: React.MouseEvent) => void;
-}
-
-function TemplateCard({
-  template,
-  isSelected,
-  isDragging,
-  dropIndicator,
-  onSelect,
-  onDoubleClick,
-  onMouseDown,
-}: TemplateCardProps) {
-  const previewWidth = (PREVIEW_HEIGHT * template.aspectRatio.width) / template.aspectRatio.height;
-  const scale = PREVIEW_HEIGHT / DESIGN_HEIGHT;
-
-  return (
-    <div
-      className={`relative rounded-lg cursor-pointer transition-all ${
-        isSelected ? 'ring-2 ring-blue-500' : 'ring-1 ring-gray-600 hover:ring-gray-500'
-      } ${isDragging ? 'opacity-30 scale-95' : ''}`}
-      style={{ width: previewWidth + 16, padding: 8 }}
-      onClick={onSelect}
-      onDoubleClick={onDoubleClick}
-      onMouseDown={onMouseDown}
-      data-template-id={template.id}
-    >
-      {/* Drop indicator - left */}
-      {dropIndicator === 'left' && (
-        <div className="absolute -left-1.5 top-0 bottom-0 w-1 bg-blue-500 z-20 rounded-full shadow-[0_0_6px_rgba(59,130,246,0.7)]" />
-      )}
-      {/* Drop indicator - right */}
-      {dropIndicator === 'right' && (
-        <div className="absolute -right-1.5 top-0 bottom-0 w-1 bg-blue-500 z-20 rounded-full shadow-[0_0_6px_rgba(59,130,246,0.7)]" />
-      )}
-
-      {/* Preview */}
-      <div
-        className="rounded overflow-hidden bg-white mx-auto"
-        style={{ width: previewWidth, height: PREVIEW_HEIGHT }}
-      >
-        <Stage width={previewWidth} height={PREVIEW_HEIGHT}>
-          <Layer>
-            <Rect x={0} y={0} width={previewWidth} height={PREVIEW_HEIGHT} fill="white" />
-            {template.elements.map((element) => (
-              <Rect
-                key={element.id}
-                x={element.x * scale}
-                y={element.y * scale}
-                width={element.width * scale}
-                height={element.height * scale}
-                rotation={element.rotation}
-                fill="#e5e7eb"
-                stroke="#d1d5db"
-                strokeWidth={1}
-              />
-            ))}
-          </Layer>
-        </Stage>
-      </div>
-
-      {/* Template name */}
-      <div className="mt-2 text-xs text-gray-300 text-center truncate">
-        {template.name}
-      </div>
-    </div>
-  );
+interface RenameDraft {
+  id: string;
+  value: string;
 }
 
 interface TemplatesManagementModalProps {
@@ -105,9 +34,60 @@ export function TemplatesManagementModal({
   const matchingTemplates = getTemplatesForAspectRatio(aspectRatio);
 
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
-  const [isRenaming, setIsRenaming] = useState(false);
-  const [renameValue, setRenameValue] = useState('');
-  const renameInputRef = useRef<HTMLInputElement>(null);
+  const [renameDraft, setRenameDraft] = useState<RenameDraft | null>(null);
+  // Mirrors renameDraft so commits from blur/close never see a stale closure,
+  // and so a second commit (Enter, then the resulting blur) is a no-op.
+  const renameDraftRef = useRef<RenameDraft | null>(null);
+  const isRenaming = renameDraft !== null;
+
+  const setDraft = useCallback((draft: RenameDraft | null) => {
+    renameDraftRef.current = draft;
+    setRenameDraft(draft);
+  }, []);
+
+  const commitRename = useCallback(() => {
+    const draft = renameDraftRef.current;
+    if (!draft) return;
+    setDraft(null);
+    const name = draft.value.trim();
+    const original = useTemplatesStore.getState().templates.find((t) => t.id === draft.id);
+    if (name && original && name !== original.name) {
+      renameTemplate(draft.id, name);
+    }
+  }, [renameTemplate, setDraft]);
+
+  const cancelRename = useCallback(() => setDraft(null), [setDraft]);
+
+  const startRename = useCallback((templateId: string) => {
+    const template = useTemplatesStore.getState().templates.find((t) => t.id === templateId);
+    if (!template) return;
+    commitRename();
+    setSelectedTemplateId(templateId);
+    setDraft({ id: templateId, value: template.name });
+  }, [commitRename, setDraft]);
+
+  const handleDeleteTemplate = useCallback((templateId: string) => {
+    if (renameDraftRef.current?.id === templateId) setDraft(null);
+    deleteTemplate(templateId);
+    setSelectedTemplateId((current) => (current === templateId ? null : current));
+  }, [deleteTemplate, setDraft]);
+
+  // Clicking dead space (anywhere outside a tile) deselects, like Finder.
+  const handleContentClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (didDragRef.current) return;
+    if ((e.target as HTMLElement).closest('[data-template-id]')) return;
+    commitRename();
+    setSelectedTemplateId(null);
+  }, [commitRename]);
+
+  // Every way out of the modal saves a pending rename first.
+  const handleClose = useCallback(() => {
+    commitRename();
+    onClose();
+  }, [commitRename, onClose]);
+
+  // Deletes, renames and reorders here are undoable while the manager is open.
+  useUndoStackScope(templatesUndoStack, isOpen);
 
   // Drag state
   const [draggedTemplateId, setDraggedTemplateId] = useState<string | null>(null);
@@ -116,32 +96,29 @@ export function TemplatesManagementModal({
   const isDraggingRef = useRef(false);
   const dragStartPos = useRef<{ x: number; y: number } | null>(null);
   const pendingDragId = useRef<string | null>(null);
+  const didDragRef = useRef(false);
 
-  // Close on Escape key
+  // Keyboard: Escape closes, Enter renames (Finder convention), Delete removes.
+  // The inline name field stops propagation, so none of these fire while typing.
   useEffect(() => {
     if (!isOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (isRenaming) return;
       if (e.key === 'Escape') {
-        if (isRenaming) {
-          setIsRenaming(false);
-          setRenameValue('');
-        } else {
-          onClose();
-        }
-      }
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selectedTemplateId && !isRenaming) {
-          e.preventDefault();
-          deleteTemplate(selectedTemplateId);
-          setSelectedTemplateId(null);
-        }
+        handleClose();
+      } else if (e.key === 'Enter' && selectedTemplateId) {
+        e.preventDefault();
+        startRename(selectedTemplateId);
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedTemplateId) {
+        e.preventDefault();
+        handleDeleteTemplate(selectedTemplateId);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose, selectedTemplateId, isRenaming, deleteTemplate]);
+  }, [isOpen, handleClose, selectedTemplateId, isRenaming, startRename, handleDeleteTemplate]);
 
   // Close on click outside
   useEffect(() => {
@@ -149,7 +126,7 @@ export function TemplatesManagementModal({
 
     const handleClickOutside = (e: MouseEvent) => {
       if (modalRef.current && !modalRef.current.contains(e.target as Node)) {
-        onClose();
+        handleClose();
       }
     };
 
@@ -162,14 +139,6 @@ export function TemplatesManagementModal({
       window.removeEventListener('mousedown', handleClickOutside);
     };
   }, [isOpen, onClose]);
-
-  // Focus rename input
-  useEffect(() => {
-    if (isRenaming && renameInputRef.current) {
-      renameInputRef.current.focus();
-      renameInputRef.current.select();
-    }
-  }, [isRenaming]);
 
   // Handle mouse move/up for dragging
   useEffect(() => {
@@ -184,6 +153,7 @@ export function TemplatesManagementModal({
 
         if (distance >= DRAG_THRESHOLD) {
           isDraggingRef.current = true;
+          didDragRef.current = true;
           setDraggedTemplateId(pendingDragId.current);
           document.body.style.cursor = 'grabbing';
         }
@@ -264,42 +234,14 @@ export function TemplatesManagementModal({
     if (e.button !== 0) return;
     pendingDragId.current = templateId;
     dragStartPos.current = { x: e.clientX, y: e.clientY };
+    didDragRef.current = false;
   }, []);
-
-  const handleStartRename = useCallback(() => {
-    if (selectedTemplateId) {
-      const template = matchingTemplates.find((t) => t.id === selectedTemplateId);
-      if (template) {
-        setRenameValue(template.name);
-        setIsRenaming(true);
-      }
-    }
-  }, [selectedTemplateId, matchingTemplates]);
-
-  const handleConfirmRename = useCallback(() => {
-    if (selectedTemplateId && renameValue.trim()) {
-      renameTemplate(selectedTemplateId, renameValue.trim());
-    }
-    setIsRenaming(false);
-    setRenameValue('');
-  }, [selectedTemplateId, renameValue, renameTemplate]);
-
-  const handleDelete = useCallback(() => {
-    if (selectedTemplateId) {
-      deleteTemplate(selectedTemplateId);
-      setSelectedTemplateId(null);
-    }
-  }, [selectedTemplateId, deleteTemplate]);
 
   const getDropIndicator = (templateId: string): 'left' | 'right' | null => {
     if (dropTargetId !== templateId || !draggedTemplateId) return null;
     if (draggedTemplateId === templateId) return null;
     return dropSide;
   };
-
-  const selectedTemplate = selectedTemplateId
-    ? matchingTemplates.find((t) => t.id === selectedTemplateId)
-    : null;
 
   if (!isOpen) return null;
 
@@ -313,7 +255,7 @@ export function TemplatesManagementModal({
         <div className="flex items-center justify-between px-4 py-3 border-b border-gray-700">
           <h2 className="text-lg font-medium text-white">Manage Templates</h2>
           <button
-            onClick={onClose}
+            onClick={handleClose}
             className="p-1 text-gray-400 hover:text-white hover:bg-gray-700 rounded transition-colors"
           >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -322,63 +264,8 @@ export function TemplatesManagementModal({
           </button>
         </div>
 
-        {/* Toolbar */}
-        {selectedTemplate && (
-          <div className="px-4 py-2 border-b border-gray-700 flex items-center gap-2">
-            {isRenaming ? (
-              <div className="flex items-center gap-2 flex-1">
-                <input
-                  ref={renameInputRef}
-                  type="text"
-                  value={renameValue}
-                  onChange={(e) => setRenameValue(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleConfirmRename();
-                    if (e.key === 'Escape') {
-                      setIsRenaming(false);
-                      setRenameValue('');
-                    }
-                  }}
-                  className="flex-1 px-2 py-1 text-sm bg-gray-700 border border-gray-600 rounded text-white focus:outline-none focus:border-blue-500"
-                  placeholder="Template name"
-                />
-                <button
-                  onClick={handleConfirmRename}
-                  className="px-3 py-1 text-sm bg-blue-500 text-white rounded hover:bg-blue-600"
-                >
-                  Save
-                </button>
-                <button
-                  onClick={() => { setIsRenaming(false); setRenameValue(''); }}
-                  className="px-3 py-1 text-sm bg-gray-600 text-white rounded hover:bg-gray-500"
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (
-              <>
-                <span className="text-sm text-gray-300 flex-1 truncate">
-                  {selectedTemplate.name}
-                </span>
-                <button
-                  onClick={handleStartRename}
-                  className="px-3 py-1 text-sm text-gray-300 hover:text-white hover:bg-gray-700 rounded transition-colors"
-                >
-                  Rename
-                </button>
-                <button
-                  onClick={handleDelete}
-                  className="px-3 py-1 text-sm text-red-400 hover:text-red-300 hover:bg-gray-700 rounded transition-colors"
-                >
-                  Delete
-                </button>
-              </>
-            )}
-          </div>
-        )}
-
         {/* Content */}
-        <div className="flex-1 overflow-y-auto p-4">
+        <div className="flex-1 overflow-y-auto p-4" onClick={handleContentClick}>
           {matchingTemplates.length === 0 ? (
             <div className="text-center py-12">
               <svg
@@ -402,7 +289,7 @@ export function TemplatesManagementModal({
           ) : (
             <>
               <p className="text-xs text-gray-500 mb-3">
-                Click to select. Double-click to rename. Drag to reorder. Press Delete to remove.
+                Click a selected template's name (or press Return) to rename. Drag to reorder. Press Delete to remove.
               </p>
               <div ref={gridRef} className="flex flex-wrap gap-3 px-2">
                 {matchingTemplates.map((template) => (
@@ -412,8 +299,19 @@ export function TemplatesManagementModal({
                     isSelected={selectedTemplateId === template.id}
                     isDragging={draggedTemplateId === template.id}
                     dropIndicator={getDropIndicator(template.id)}
+                    editingName={renameDraft?.id === template.id ? renameDraft.value : null}
                     onSelect={() => setSelectedTemplateId(template.id)}
-                    onDoubleClick={handleStartRename}
+                    onStartRename={() => startRename(template.id)}
+                    onNameClick={() => {
+                      // Finder: clicking the name of an already-selected item renames it.
+                      if (selectedTemplateId === template.id && !didDragRef.current) {
+                        startRename(template.id);
+                      }
+                    }}
+                    onEditingNameChange={(value) => setDraft({ id: template.id, value })}
+                    onCommitRename={commitRename}
+                    onCancelRename={cancelRename}
+                    onDelete={() => handleDeleteTemplate(template.id)}
                     onMouseDown={(e) => handleMouseDown(e, template.id)}
                   />
                 ))}
@@ -425,7 +323,7 @@ export function TemplatesManagementModal({
         {/* Footer */}
         <div className="px-4 py-3 border-t border-gray-700 flex justify-end">
           <button
-            onClick={onClose}
+            onClick={handleClose}
             className="px-4 py-2 text-sm bg-gray-700 text-white rounded-lg hover:bg-gray-600 transition-colors"
           >
             Done

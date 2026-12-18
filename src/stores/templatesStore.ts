@@ -6,8 +6,26 @@ import {
   saveTemplate as saveTemplateApi,
   deleteTemplateApi,
   reorderTemplates as reorderTemplatesApi,
+  replaceTemplatesApi,
 } from '../services/tauri';
 import { getElementsOnSlide, toSlideRelativeX } from '../utils/slideUtils';
+import { createUndoStack } from '../utils/undo/undoStack';
+
+/**
+ * Undo history for the template library. Templates are app-wide, not part
+ * of any project, so their changes can't live in the project history.
+ * Active while the template manager is open or the templates panel has focus.
+ */
+export const templatesUndoStack = createUndoStack();
+
+async function applyTemplateLibrary(templates: Template[]): Promise<void> {
+  const saved = await replaceTemplatesApi(templates);
+  useTemplatesStore.setState({ templates: saved });
+}
+
+function recordLibraryChange(label: string, before: Template[], after: Template[]): void {
+  templatesUndoStack.pushSnapshot({ label, before, after, apply: applyTemplateLibrary });
+}
 
 interface TemplatesState {
   templates: Template[];
@@ -87,27 +105,33 @@ export const useTemplatesStore = create<TemplatesState>((set, get) => ({
       createdAt: new Date().toISOString(),
     };
 
+    const before = get().templates;
     try {
       const updatedTemplates = await saveTemplateApi(newTemplate);
       set({ templates: updatedTemplates });
+      recordLibraryChange('Save template', before, updatedTemplates);
     } catch (error) {
       console.error('Failed to save template:', error);
     }
   },
 
   deleteTemplate: async (templateId: string) => {
+    const before = get().templates;
     try {
       const updatedTemplates = await deleteTemplateApi(templateId);
       set({ templates: updatedTemplates });
+      recordLibraryChange('Delete template', before, updatedTemplates);
     } catch (error) {
       console.error('Failed to delete template:', error);
     }
   },
 
   reorderTemplates: async (templateIds: string[]) => {
+    const before = get().templates;
     try {
       const updatedTemplates = await reorderTemplatesApi(templateIds);
       set({ templates: updatedTemplates });
+      recordLibraryChange('Reorder templates', before, updatedTemplates);
     } catch (error) {
       console.error('Failed to reorder templates:', error);
     }
@@ -122,6 +146,7 @@ export const useTemplatesStore = create<TemplatesState>((set, get) => ({
     try {
       const updatedTemplates = await saveTemplateApi(updatedTemplate);
       set({ templates: updatedTemplates });
+      recordLibraryChange('Rename template', templates, updatedTemplates);
     } catch (error) {
       console.error('Failed to rename template:', error);
     }

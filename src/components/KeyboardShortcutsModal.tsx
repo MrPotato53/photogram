@@ -10,6 +10,15 @@ import {
 import { eventToKeystroke, formatKeystroke } from '../utils/keyboardShortcuts/keystroke';
 import { usePreferencesStore } from '../stores/preferencesStore';
 import { useShortcutsStore } from '../stores/shortcutsStore';
+import { createUndoStack } from '../utils/undo/undoStack';
+import { useUndoStackScope } from '../hooks/undo/useUndoScope';
+
+/** Undo history for binding edits (set, clear, reset, reset all). */
+const shortcutsUndoStack = createUndoStack();
+
+function persistOverrides(overrides: Record<string, string>): Promise<void> {
+  return usePreferencesStore.getState().setKeyboardShortcuts(overrides);
+}
 
 interface KeyboardShortcutsModalProps {
   isOpen: boolean;
@@ -21,7 +30,6 @@ export function KeyboardShortcutsModal({ isOpen, onClose }: KeyboardShortcutsMod
   // sets/clears/resets. The live shortcutsStore is updated optimistically so
   // the change takes effect immediately, with a debounced save to disk.
   const overrides = useShortcutsStore((s) => s.overrides);
-  const setOverridesPersisted = usePreferencesStore((s) => s.setKeyboardShortcuts);
 
   const [search, setSearch] = useState('');
   // id currently being recorded; null = no row recording
@@ -70,9 +78,20 @@ export function KeyboardShortcutsModal({ isOpen, onClose }: KeyboardShortcutsMod
     return () => window.removeEventListener('keydown', handler, true);
   }, [recordingId]);
 
-  // Persist the override map (optimistic UI happens via shortcutsStore).
+  // While recording, the capture listener above owns the keyboard (⌘Z can
+  // itself be the keystroke being recorded), so undo is only live otherwise.
+  useUndoStackScope(shortcutsUndoStack, isOpen && recordingId === null);
+
+  // Persist the override map (optimistic UI happens via shortcutsStore) and
+  // record it so the edit can be undone.
   const commit = (next: Record<string, string>) => {
-    void setOverridesPersisted(next);
+    shortcutsUndoStack.pushSnapshot({
+      label: 'Change shortcut',
+      before: overrides,
+      after: next,
+      apply: persistOverrides,
+    });
+    void persistOverrides(next);
   };
 
   const applyBinding = (id: ShortcutActionId, binding: string, replaceConflict = false) => {

@@ -3,7 +3,7 @@ use chrono::Utc;
 use std::fs;
 use std::path::PathBuf;
 use tauri::{command, AppHandle, Emitter, Manager};
-use super::utils::paths::{get_projects_dir, get_thumbnails_dir, get_assets_dir, get_project_thumbnail_path};
+use super::utils::paths::{get_projects_dir, get_thumbnails_dir, get_project_thumbnail_path};
 use super::utils::fs_atomic::write_atomic;
 use super::utils::image_processing::{generate_thumbnail, get_image_dimensions, THUMBNAIL_MAX_SIDE};
 
@@ -209,39 +209,6 @@ pub fn update_project(app: AppHandle, project: Project) -> Result<Project, Strin
     write_atomic(&project_path, &json)?;
 
     Ok(updated_project)
-}
-
-#[command]
-pub fn delete_project(app: AppHandle, id: String) -> Result<(), String> {
-    let projects_dir = get_projects_dir(&app);
-    let project_path = projects_dir.join(format!("{}.json", id));
-
-    // Delete project file
-    if project_path.exists() {
-        fs::remove_file(&project_path).map_err(|e| format!("Failed to delete project: {}", e))?;
-    }
-
-    // Delete thumbnails directory (original media files are not touched)
-    let thumbnails_dir = get_thumbnails_dir(&app, &id);
-    if thumbnails_dir.exists() {
-        fs::remove_dir_all(&thumbnails_dir)
-            .map_err(|e| format!("Failed to delete thumbnails directory: {}", e))?;
-    }
-
-    // Delete the home-screen thumbnail
-    let project_thumb = get_project_thumbnail_path(&app, &id);
-    if project_thumb.exists() {
-        let _ = fs::remove_file(&project_thumb);
-    }
-
-    // Delete assets directory (embedded element images)
-    let assets_dir = get_assets_dir(&app, &id);
-    if assets_dir.exists() {
-        fs::remove_dir_all(&assets_dir)
-            .map_err(|e| format!("Failed to delete assets directory: {}", e))?;
-    }
-
-    Ok(())
 }
 
 #[command]

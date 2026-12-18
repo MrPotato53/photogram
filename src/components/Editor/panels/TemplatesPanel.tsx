@@ -1,7 +1,8 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { useProjectStore } from '../../../stores/projectStore';
 import { useSlideStore } from '../../../stores/slideStore';
-import { useTemplatesStore } from '../../../stores/templatesStore';
+import { useTemplatesStore, templatesUndoStack } from '../../../stores/templatesStore';
+import { useClickFocusedUndoStackScope } from '../../../hooks/undo/useUndoScope';
 import type { Template } from '../../../types';
 import { ContextMenu, ContextMenuItem } from '../../common/ContextMenu';
 
@@ -88,6 +89,10 @@ export function TemplatesPanel() {
   const getTemplatesForAspectRatio = useTemplatesStore((s) => s.getTemplatesForAspectRatio);
 
   const gridRef = useRef<HTMLDivElement>(null);
+  // Template changes made here (delete, rename, reorder, save) undo with ⌘Z
+  // after the user last clicked inside this panel; otherwise ⌘Z is the canvas's.
+  const panelRef = useRef<HTMLDivElement>(null);
+  useClickFocusedUndoStackScope(panelRef, templatesUndoStack);
   const [contextMenu, setContextMenu] = useState<{
     isOpen: boolean;
     position: { x: number; y: number };
@@ -293,7 +298,7 @@ export function TemplatesPanel() {
 
   if (matchingTemplates.length === 0) {
     return (
-      <div className="p-3 h-full flex flex-col">
+      <div ref={panelRef} className="p-3 h-full flex flex-col">
         <div className="flex-1 flex flex-col items-center justify-center text-theme-text-muted">
           <svg
             className="w-10 h-10 mb-2 opacity-50"
@@ -326,7 +331,7 @@ export function TemplatesPanel() {
   }
 
   return (
-    <div className="p-3 h-full flex flex-col">
+    <div ref={panelRef} className="p-3 h-full flex flex-col">
       <div className="text-xs text-theme-text-muted mb-2">
         Double-click to add slide. Right-click to manage. Drag to reorder.
       </div>

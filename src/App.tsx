@@ -9,6 +9,7 @@ import { HomePage } from './components/Home';
 import { EditorLayout } from './components/Editor/EditorLayout';
 import { TaskTray } from './components/TaskTray';
 import { useThumbnailSync } from './hooks/useThumbnailSync';
+import { useUndoShortcuts } from './hooks/undo/useUndoShortcuts';
 
 export default function App() {
   const { loadPreferences } = usePreferencesStore();
@@ -34,6 +35,9 @@ export default function App() {
 
   // App-wide: thumbnails keep arriving for projects in the background too.
   useThumbnailSync();
+
+  // ⌘Z / ⇧⌘Z go to whichever area's undo scope is on top (services/undoScopes).
+  useUndoShortcuts();
 
   const activeTab = tabs.find((t) => t.id === activeTabId);
 

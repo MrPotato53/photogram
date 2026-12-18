@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "validate:geometry": "node scripts/validate-geometry.mjs",
-    "check": "tsc --noEmit && node scripts/validate-geometry.mjs"
+    "validate:undo": "node scripts/validate-undo.mjs",
+    "check": "tsc --noEmit && node scripts/validate-geometry.mjs && node scripts/validate-undo.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.1.1",

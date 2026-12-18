@@ -23,7 +23,6 @@ import {
   getFullImageRect,
 } from '../../utils/photoFraming';
 import { buildPhotoPayload, emptyFramePayload } from '../../utils/photoTransfer';
-import { useEditorHistory } from '../../hooks/useEditorHistory';
 import { useGestureStore } from '../../stores/gestureStore';
 import { CropOverlay } from './CropOverlay';
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from '../common/ContextMenu';
@@ -139,9 +138,6 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   const templates = useTemplatesStore((s) => s.templates);
   const saveSlideAsTemplate = useTemplatesStore((s) => s.saveSlideAsTemplate);
 
-  // History. Undo/redo route themselves to the crop-local stack while crop
-  // mode is open — see useEditorHistory.
-  const { undo, redo } = useEditorHistory();
   const pushState = useHistoryStore((s) => s.pushState);
   const setProjectSilent = useProjectStore((s) => s.setProjectSilent);
 
@@ -665,8 +661,6 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
       }
     },
     onCopy: copySelectedElement,
-    onUndo: undo,
-    onRedo: redo,
     onPaste: async () => {
       // Calculate viewport center in design coordinates
       if (scrollContainerRef.current && stageContainerRef.current) {

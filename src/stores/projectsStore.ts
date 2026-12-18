@@ -5,9 +5,18 @@ import {
   createProject as apiCreateProject,
   deleteProject as apiDeleteProject,
   renameProject as apiRenameProject,
+  restoreProjectApi,
   importMediaFiles,
 } from '../services/tauri';
 import { discardParkedSession, updateParkedProjects } from '../services/projectSessions';
+import { createUndoStack } from '../utils/undo/undoStack';
+
+/**
+ * Undo history for the home screen's project list (rename, delete).
+ * A deleted project waits in the backend's trash until the next launch,
+ * which is exactly as long as this in-memory stack can reach it.
+ */
+export const projectsUndoStack = createUndoStack();
 
 interface ProjectsState {
   projects: ProjectSummary[];
@@ -70,6 +79,14 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       set((state) => ({
         projects: state.projects.filter((p) => p.id !== id),
       }));
+      projectsUndoStack.push({
+        label: 'Delete project',
+        undo: async () => {
+          await restoreProjectApi(id);
+          await get().loadProjects();
+        },
+        redo: () => get().deleteProject(id),
+      });
     } catch (error) {
       console.error('Failed to delete project:', error);
       set({ error: String(error) });
@@ -85,6 +102,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
   },
 
   renameProject: async (id, newName) => {
+    const previousName = get().projects.find((p) => p.id === id)?.name;
     try {
       await apiRenameProject(id, newName);
       // A parked copy still has the old name; reopening it would restore —
@@ -95,6 +113,13 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
           p.id === id ? { ...p, name: newName } : p
         ),
       }));
+      if (previousName !== undefined && previousName !== newName) {
+        projectsUndoStack.push({
+          label: 'Rename project',
+          undo: () => get().renameProject(id, previousName),
+          redo: () => get().renameProject(id, newName),
+        });
+      }
     } catch (error) {
       console.error('Failed to rename project:', error);
       set({ error: String(error) });

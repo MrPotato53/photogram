@@ -4,6 +4,8 @@ import { Modal, Button, Input, Select } from '../common';
 import { ASPECT_RATIOS, getResolution } from '../../constants/aspectRatios';
 import { usePreferencesStore } from '../../stores/preferencesStore';
 import type { AspectRatio } from '../../types';
+import { createUndoStack } from '../../utils/undo/undoStack';
+import { useUndoStackScope } from '../../hooks/undo/useUndoScope';
 
 interface NewProjectModalProps {
   isOpen: boolean;
@@ -33,9 +35,21 @@ function ratioMatches(a: AspectRatio, w: number, h: number): boolean {
   return a.width === w && a.height === h;
 }
 
+/** Undo history for saving/deleting custom aspect-ratio presets. */
+const aspectPresetsUndoStack = createUndoStack();
+
+function persistCustomRatios(ratios: AspectRatio[]): Promise<void> {
+  return usePreferencesStore.getState().setCustomAspectRatios(ratios);
+}
+
+function changeCustomRatios(label: string, before: AspectRatio[], after: AspectRatio[]): void {
+  aspectPresetsUndoStack.pushSnapshot({ label, before, after, apply: persistCustomRatios });
+  void persistCustomRatios(after);
+}
+
 export function NewProjectModal({ isOpen, onClose, onCreate, existingNames }: NewProjectModalProps) {
   const customRatios = usePreferencesStore((s) => s.preferences.customAspectRatios);
-  const setCustomAspectRatios = usePreferencesStore((s) => s.setCustomAspectRatios);
+  useUndoStackScope(aspectPresetsUndoStack, isOpen);
 
   const [name, setName] = useState('');
   // Width/height are the live source of truth for the chosen ratio.
@@ -133,7 +147,7 @@ export function NewProjectModal({ isOpen, onClose, onCreate, existingNames }: Ne
       height,
       name: `${width}:${height}`,
     };
-    void setCustomAspectRatios([...customRatios, next]);
+    changeCustomRatios('Save preset', customRatios, [...customRatios, next]);
     // Drop out of custom mode so the dropdown shows the just-saved preset.
     setForceCustom(false);
   };
@@ -141,7 +155,7 @@ export function NewProjectModal({ isOpen, onClose, onCreate, existingNames }: Ne
   const handleDeletePreset = () => {
     if (matchedUserIndex === -1) return;
     const next = customRatios.filter((_, i) => i !== matchedUserIndex);
-    void setCustomAspectRatios(next);
+    changeCustomRatios('Delete preset', customRatios, next);
   };
 
   const handleAddPhotos = async () => {

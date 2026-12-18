@@ -7,7 +7,7 @@ use commands::{
     bulk_relink_media, check_media_exists, create_project, delete_element_asset, delete_media,
     delete_project, delete_template, embed_element_asset, export_slides, get_all_projects,
     get_preferences, get_project, get_templates, import_media_files, relink_media, rename_project,
-    reorder_templates, save_preferences, save_project_thumbnail, save_template, show_in_folder,
+    reorder_templates, replace_templates, restore_project, save_preferences, save_project_thumbnail, save_template, show_in_folder,
     update_project,
 };
 
@@ -34,6 +34,9 @@ pub fn run() {
             std::fs::create_dir_all(app_data_dir.join("project_thumbnails"))?;
             std::fs::create_dir_all(app_data_dir.join("assets"))?;
             std::fs::create_dir_all(app_data_dir.join("templates"))?;
+            // Deleted projects wait in the trash only while an undo could
+            // still bring them back, and undo history doesn't survive a restart.
+            commands::project_trash::purge_project_trash(app.handle());
 
             // Build native menu. On macOS the first submenu becomes the app
             // menu (named after the bundle). On other platforms the menu
@@ -109,6 +112,8 @@ pub fn run() {
             save_template,
             delete_template,
             reorder_templates,
+            replace_templates,
+            restore_project,
             export_slides,
         ])
         .run(tauri::generate_context!())

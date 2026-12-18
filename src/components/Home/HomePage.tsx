@@ -1,5 +1,6 @@
 import { useEffect, useState, useMemo } from 'react';
-import { useProjectsStore } from '../../stores/projectsStore';
+import { useProjectsStore, projectsUndoStack } from '../../stores/projectsStore';
+import { useUndoStackScope } from '../../hooks/undo/useUndoScope';
 import { usePreferencesStore } from '../../stores/preferencesStore';
 import { useTabsStore } from '../../stores/tabsStore';
 import { ProjectCard } from './ProjectCard';
@@ -19,6 +20,9 @@ const SORT_OPTIONS = [
 ];
 
 export function HomePage() {
+  // Project renames and deletes are undoable from the home screen.
+  useUndoStackScope(projectsUndoStack);
+
   const { projects, isLoading, loadProjects, createProject, deleteProject, renameProject } =
     useProjectsStore();
   const { preferences, setSortBy } = usePreferencesStore();
