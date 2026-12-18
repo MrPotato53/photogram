@@ -41,7 +41,9 @@ interface TemplatesState {
     name: string,
     aspectRatio: AspectRatio,
     elements: Element[],
-    designWidth: number
+    designWidth: number,
+    /** The slide's background, kept with the template. */
+    backgroundColor?: string
   ) => Promise<void>;
 
   // Delete a template
@@ -78,7 +80,8 @@ export const useTemplatesStore = create<TemplatesState>((set, get) => ({
     name: string,
     aspectRatio: AspectRatio,
     elements: Element[],
-    designWidth: number
+    designWidth: number,
+    backgroundColor?: string
   ) => {
     // Get elements on this slide
     const slideElements = getElementsOnSlide(elements, slideIndex, designWidth);
@@ -95,6 +98,7 @@ export const useTemplatesStore = create<TemplatesState>((set, get) => ({
       scale: el.scale,
       locked: false,
       zIndex: el.zIndex,
+      ...(el.border ? { border: { ...el.border } } : {}),
     }));
 
     const newTemplate: Template = {
@@ -102,6 +106,7 @@ export const useTemplatesStore = create<TemplatesState>((set, get) => ({
       name,
       aspectRatio: { ...aspectRatio },
       elements: templateElements,
+      ...(backgroundColor ? { backgroundColor } : {}),
       createdAt: new Date().toISOString(),
     };
 

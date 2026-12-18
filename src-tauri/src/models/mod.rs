@@ -58,6 +58,18 @@ pub struct Element {
     // Rotation of the image content inside its (upright) frame, degrees.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_rotation: Option<f64>,
+    // Solid border drawn outside the photo's edges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<ElementBorder>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElementBorder {
+    // Thickness in design pixels, extending outward from the photo edge.
+    pub width: f64,
+    // CSS hex colour, e.g. "#ffffff".
+    pub color: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +77,9 @@ pub struct Element {
 pub struct Slide {
     pub id: String,
     pub order: i32,
+    // CSS hex colour. None = the default (white).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_color: Option<String>,
 }
 
 // Template element (same as Element but without media-specific fields)
@@ -91,6 +106,9 @@ pub struct TemplateElement {
     pub flip_y: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_rotation: Option<f64>,
+    // Border of the slot; carried onto the frames the template creates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<ElementBorder>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,6 +118,10 @@ pub struct Template {
     pub name: String,
     pub aspect_ratio: AspectRatio,
     pub elements: Vec<TemplateElement>,
+    // Background of the slide it was saved from (hex). None on templates
+    // saved before backgrounds existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_color: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -169,6 +191,7 @@ impl Project {
             slides: vec![Slide {
                 id: slide_id,
                 order: 0,
+                background_color: None,
             }],
             elements: vec![],
             media_pool: vec![],
@@ -252,6 +275,12 @@ pub struct Preferences {
     // rather than as 0 (which would mean "unload immediately").
     #[serde(default)]
     pub project_unload_delay_seconds: Option<u32>,
+    // Colour picker history (most recent first, capped by the frontend) and
+    // the user's saved swatches. Hex strings, shared across projects.
+    #[serde(default)]
+    pub recent_colors: Vec<String>,
+    #[serde(default)]
+    pub saved_colors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -276,6 +305,8 @@ impl Preferences {
             canvas_resolution: "1080".to_string(),
             snap_guide_visibility: SnapGuideVisibility::default(),
             project_unload_delay_seconds: None,
+            recent_colors: Vec::new(),
+            saved_colors: Vec::new(),
         }
     }
 }

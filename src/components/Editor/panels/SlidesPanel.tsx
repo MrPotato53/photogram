@@ -7,7 +7,10 @@ import { useSlideStore } from '../../../stores/slideStore';
 import { useElementStore } from '../../../stores/elementStore';
 import { usePanelStore } from '../../../stores/panelStore';
 import { useTemplatesStore } from '../../../stores/templatesStore';
-import { ContextMenu, ContextMenuItem } from '../../common/ContextMenu';
+import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from '../../common/ContextMenu';
+import { useColorPopoverStore } from '../../../stores/colorPopoverStore';
+import { getSlideBackground } from '../../../utils/slideBackground';
+import { getBorder, getBorderRect } from '../../../utils/photoBorder';
 
 import { planPhotoDraw } from '../../../utils/konvaPhotoProps';
 import { getCachedImage, preloadImage } from '../../../utils/imageCache';
@@ -17,6 +20,7 @@ const MAX_SLIDES = 20;
 
 interface SlidePreviewProps {
   slideIndex: number;
+  backgroundColor: string;
   elements: Element[];
   designSize: { width: number; height: number };
   isSelected: boolean;
@@ -33,6 +37,7 @@ interface SlidePreviewProps {
 
 function SlidePreview({
   slideIndex,
+  backgroundColor,
   elements,
   designSize,
   isSelected,
@@ -54,8 +59,9 @@ function SlidePreview({
 
   // Filter elements that are visible on this slide
   const slideElements = elements.filter((element) => {
-    const elementLeft = element.x;
-    const elementRight = element.x + element.width;
+    const borderWidth = getBorder(element)?.width ?? 0;
+    const elementLeft = element.x - borderWidth;
+    const elementRight = element.x + element.width + borderWidth;
     const slideLeft = slideIndex * designSize.width;
     const slideRight = (slideIndex + 1) * designSize.width;
     return elementRight > slideLeft && elementLeft < slideRight;
@@ -168,8 +174,8 @@ function SlidePreview({
       >
         <Stage width={thumbnailWidth} height={THUMBNAIL_HEIGHT} listening={false}>
         <Layer listening={false}>
-          {/* White background */}
-          <Rect x={0} y={0} width={thumbnailWidth} height={THUMBNAIL_HEIGHT} fill="white" listening={false} />
+          {/* Slide background */}
+          <Rect x={0} y={0} width={thumbnailWidth} height={THUMBNAIL_HEIGHT} fill={backgroundColor} listening={false} />
 
           {/* Design space → thumbnail space. Doing it as one Group transform
               (rather than multiplying every coordinate) means elements can be
@@ -182,7 +188,17 @@ function SlidePreview({
               .map((element) => {
                 const cacheKey = `${element.id}:${element.mediaId}:${element.assetPath || ''}`;
                 const loadedImage = loadedImages.get(cacheKey);
-                if (!loadedImage) return null;
+                const border = getBorder(element);
+                const borderRect = border ? (
+                  <Rect
+                    key={`${element.id}-border`}
+                    {...getBorderRect(element, border)}
+                    listening={false}
+                    perfectDrawEnabled={false}
+                  />
+                ) : null;
+                // Empty frames (and photos still loading) show just their border.
+                if (!loadedImage) return borderRect;
 
                 const plan = planPhotoDraw(
                   element,
@@ -191,7 +207,8 @@ function SlidePreview({
                 );
 
                 if (plan.kind === 'rotated') {
-                  return (
+                  return [
+                    borderRect,
                     <Group
                       key={element.id}
                       {...plan.clip}
@@ -206,19 +223,20 @@ function SlidePreview({
                         listening={false}
                         perfectDrawEnabled={false}
                       />
-                    </Group>
-                  );
+                    </Group>,
+                  ];
                 }
 
-                return (
+                return [
+                  borderRect,
                   <KonvaImage
                     key={element.id}
                     image={loadedImage}
                     {...plan.image}
                     listening={false}
                     perfectDrawEnabled={false}
-                  />
-                );
+                  />,
+                ];
               })}
           </Group>
         </Layer>
@@ -549,6 +567,13 @@ export function SlidesPanel() {
     }
   }, [slides.length, removeSlide]);
 
+  const handleBackgroundColor = useCallback(() => {
+    useColorPopoverStore
+      .getState()
+      .open({ kind: 'slideBackground', slideIndex: contextMenu.slideIndex }, contextMenu.position);
+    setContextMenu({ ...contextMenu, isOpen: false });
+  }, [contextMenu]);
+
   const handleSaveAsTemplate = useCallback(() => {
     if (!project) return;
     const templateName = `Template ${templates.length + 1}`;
@@ -557,7 +582,8 @@ export function SlidesPanel() {
       templateName,
       project.aspectRatio,
       elements,
-      designSize.width
+      designSize.width,
+      getSlideBackground(project.slides[contextMenu.slideIndex])
     );
     setContextMenu({ ...contextMenu, isOpen: false });
   }, [contextMenu, saveSlideAsTemplate, templates.length, project, elements, designSize.width]);
@@ -651,10 +677,11 @@ export function SlidesPanel() {
         ref={slidesContainerRef}
         className={`flex-1 flex items-center gap-2 overflow-x-auto py-2 ${shouldCenter ? 'justify-center' : ''}`}
       >
-        {slides.map((_, index) => (
+        {slides.map((slide, index) => (
           <SlidePreview
             key={index}
             slideIndex={index}
+            backgroundColor={getSlideBackground(slide)}
             elements={elements}
             designSize={designSize}
             isSelected={index === currentSlideIndex}
@@ -707,9 +734,13 @@ export function SlidesPanel() {
             Duplicate Slide
           </ContextMenuItem>
         )}
+        <ContextMenuItem onClick={handleBackgroundColor}>
+          Background Color…
+        </ContextMenuItem>
         <ContextMenuItem onClick={handleSaveAsTemplate}>
           Save as Template
         </ContextMenuItem>
+        {slides.length > 1 && <ContextMenuSeparator />}
         {slides.length > 1 && (
           <ContextMenuItem onClick={handleDeleteFromContextMenu} danger>
             Delete Slide

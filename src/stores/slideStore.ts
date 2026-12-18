@@ -5,6 +5,7 @@ import { updateProject, embedElementAsset } from '../services/tauri';
 import { getSlideWidth } from '../utils/designConstants';
 import { getSlideIndexFromCenter } from '../utils/slideUtils';
 import { getRotatedBounds } from '../utils/coordinates';
+import { inheritedBackground, templateSlideBackground } from '../utils/slideBackground';
 import { useProjectStore } from './projectStore';
 import { useHistoryStore } from './historyStore';
 import { useElementStore } from './elementStore';
@@ -65,6 +66,8 @@ export const useSlideStore = create<SlideState>((set, get) => ({
     const newSlide: Slide = {
       id: uuidv4(),
       order: newSlideIndex,
+      // Continue the colour of the slide it's appended after.
+      ...inheritedBackground(project.slides[project.slides.length - 1]),
     };
 
     const updatedProject = {
@@ -99,6 +102,7 @@ export const useSlideStore = create<SlideState>((set, get) => ({
     const newSlide: Slide = {
       id: uuidv4(),
       order: newSlideIndex,
+      ...templateSlideBackground(template, project.slides[project.slides.length - 1]),
     };
 
     // Convert template elements to project elements with proper positioning
@@ -118,6 +122,7 @@ export const useSlideStore = create<SlideState>((set, get) => ({
       rotation: templateEl.rotation,
       scale: templateEl.scale,
       locked: templateEl.locked,
+      ...(templateEl.border ? { border: { ...templateEl.border } } : {}),
       zIndex: maxZIndex + 1 + index,
     }));
 
@@ -317,6 +322,7 @@ export const useSlideStore = create<SlideState>((set, get) => ({
     const newSlide: Slide = {
       id: uuidv4(),
       order: newSlideIndex,
+      ...inheritedBackground(project.slides[slideIndex]),
     };
 
     // Duplicate elements with new IDs and positions

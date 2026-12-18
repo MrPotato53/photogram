@@ -1,8 +1,10 @@
-import type { Element, MediaItem } from '../types';
+import type { Element, ElementBorder, MediaItem } from '../types';
 import { useProjectStore } from '../stores/projectStore';
 import { useElementStore } from '../stores/elementStore';
 import { FULL_CROP, getCropWindow, hasCrop } from '../utils/photoFraming';
 import { getElementCenter, getUncroppedFrame, positionForCenter } from '../utils/elementGeometry';
+import { DEFAULT_BORDER, clampBorderWidth } from '../utils/photoBorder';
+import { normalizeHex } from '../utils/color';
 
 /**
  * Element commands shared by every surface that offers them — the edit bar,
@@ -89,4 +91,41 @@ export function centerOnSlide(
     x: element.x + target.x - center.x,
     y: element.y + target.y - center.y,
   });
+}
+
+/**
+ * Photos and empty frames both take a border. A frame's border stays with the
+ * frame when a photo is dropped into it (photoTransfer only rewrites photo
+ * fields), so templates can define bordered slots.
+ */
+export function canHaveBorder(element: Element): boolean {
+  return element.type === 'photo' || element.type === 'placeholder';
+}
+
+/**
+ * Change the photo's border. `live` repaints without an undo step (picker
+ * drag, width scrub); `commit` records it. Fields not given keep their value,
+ * and a photo without a border starts from DEFAULT_BORDER.
+ */
+export function setBorder(
+  elementId: string,
+  changes: Partial<ElementBorder>,
+  phase: 'live' | 'commit' = 'commit'
+): void {
+  const element = findElement(elementId);
+  if (!element || !canHaveBorder(element)) return;
+  const base = element.border ?? DEFAULT_BORDER;
+  const color = changes.color !== undefined ? normalizeHex(changes.color) : base.color;
+  if (!color) return;
+  const width = changes.width !== undefined ? clampBorderWidth(changes.width) : base.width;
+  const border: ElementBorder = { width, color };
+  const store = useElementStore.getState();
+  if (phase === 'live') store.updateElementLocal(elementId, { border });
+  else void store.updateElement(elementId, { border });
+}
+
+export function removeBorder(elementId: string): void {
+  const element = findElement(elementId);
+  if (!element?.border) return;
+  void useElementStore.getState().updateElement(elementId, { border: undefined });
 }

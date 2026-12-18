@@ -4,6 +4,8 @@ import type { Element, Project } from '../types';
 import { planPhotoDraw } from './konvaPhotoProps';
 import { preloadImage } from './imageCache';
 import { DESIGN_HEIGHT, getSlideWidth } from './designConstants';
+import { getSlideBackground } from './slideBackground';
+import { getBorder, getBorderRect } from './photoBorder';
 
 /**
  * Renders slides straight from project DATA, on a detached Konva stage.
@@ -15,7 +17,9 @@ import { DESIGN_HEIGHT, getSlideWidth } from './designConstants';
  * is looking at, and leaves the live canvas's caches and selection UI alone.
  *
  * Photos go through `planPhotoDraw`, the same plan the canvas and the slide
- * strip use, so all three agree on crop, flip and straighten.
+ * strip use, so all three agree on crop, flip and straighten. Borders and
+ * slide backgrounds likewise come from the shared photoBorder/slideBackground
+ * helpers.
  */
 
 /** Which source each photo is drawn from. */
@@ -83,6 +87,18 @@ function drawPlaceholder(element: Element): Konva.Group {
   const plusSize = Math.min(element.width, element.height) * 0.3;
   const cx = element.width / 2;
   const cy = element.height / 2;
+  const border = getBorder(element);
+  if (border) {
+    group.add(
+      new Konva.Rect({
+        x: -border.width,
+        y: -border.width,
+        width: element.width + 2 * border.width,
+        height: element.height + 2 * border.width,
+        fill: border.color,
+      })
+    );
+  }
   group.add(
     new Konva.Rect({
       width: element.width,
@@ -138,7 +154,11 @@ export async function createSlideRenderer(
   const layer = new Konva.Layer({ listening: false });
   stage.add(layer);
 
-  layer.add(new Konva.Rect({ x: 0, y: 0, width: totalWidth, height: DESIGN_HEIGHT, fill: 'white' }));
+  project.slides.forEach((slide, i) => {
+    layer.add(
+      new Konva.Rect({ x: i * slideWidth, y: 0, width: slideWidth, height: DESIGN_HEIGHT, fill: getSlideBackground(slide) })
+    );
+  });
   const content = new Konva.Group({
     clipFunc: (ctx) => {
       ctx.rect(0, 0, totalWidth, DESIGN_HEIGHT);
@@ -153,7 +173,10 @@ export async function createSlideRenderer(
       continue;
     }
     const image = images.get(element.id);
-    if (image) content.add(drawPhoto(element, image));
+    if (!image) continue;
+    const border = getBorder(element);
+    if (border) content.add(new Konva.Rect({ ...getBorderRect(element, border), perfectDrawEnabled: false }));
+    content.add(drawPhoto(element, image));
   }
 
   return {

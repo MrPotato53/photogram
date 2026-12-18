@@ -18,6 +18,7 @@ import { ExportModal } from './ExportModal';
 import { PreviewModal } from './PreviewModal';
 import { TemplatePickerModal } from './TemplatePickerModal';
 import { KeyboardShortcutsModal } from '../KeyboardShortcutsModal';
+import { ColorPopoverHost } from './ColorPopoverHost';
 import type { Template } from '../../types';
 import type { ExportOptions } from '../../services/tauri';
 import { openProject, leaveProject } from '../../services/projectLifecycle';
@@ -277,6 +278,9 @@ export function EditorLayout({ projectId }: EditorLayoutProps) {
         onSelect={handleSelectTemplate}
         aspectRatio={project.aspectRatio}
       />
+
+      {/* Slide background / photo border colour popover */}
+      <ColorPopoverHost />
 
       {/* Keyboard shortcuts (Cmd+/ or menu) */}
       <KeyboardShortcutsModal

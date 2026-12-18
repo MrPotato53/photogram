@@ -48,6 +48,16 @@ export interface Element {
   // frame — no blank corners. 0/undefined = no content rotation, which
   // renders through the exact same fast path as before this field existed.
   contentRotation?: number;
+  // Solid border drawn OUTSIDE the photo's edges (the photo itself keeps its
+  // size). Absent = no border.
+  border?: ElementBorder;
+}
+
+export interface ElementBorder {
+  /** Thickness in design pixels, extending outward from the photo edge. */
+  width: number;
+  /** Hex colour, e.g. "#ffffff". */
+  color: string;
 }
 
 // Alignment guide for snapping
@@ -59,6 +69,8 @@ export interface Guide {
 export interface Slide {
   id: string;
   order: number;
+  /** Hex colour. Absent = DEFAULT_SLIDE_BACKGROUND (white). */
+  backgroundColor?: string;
 }
 
 // Template for creating slides with pre-defined frame layouts
@@ -68,6 +80,8 @@ export interface Template {
   aspectRatio: AspectRatio;
   // Elements with positions relative to a single slide (0 to designWidth)
   elements: Omit<Element, 'mediaId' | 'assetPath'>[];
+  /** Background of the slide it was saved from. Absent on older templates. */
+  backgroundColor?: string;
   createdAt: string;
 }
 
@@ -137,6 +151,10 @@ export interface Preferences {
   // switching back is instant). 0 = unload as soon as you leave. Null/absent
   // on older configs = DEFAULT_PROJECT_UNLOAD_DELAY_SECONDS.
   projectUnloadDelaySeconds: number | null;
+  // Colour picker swatches, shared across projects. Hex strings; recent is
+  // most-recent-first and capped at MAX_RECENT_COLORS.
+  recentColors: string[];
+  savedColors: string[];
 }
 
 export type SortOption = {

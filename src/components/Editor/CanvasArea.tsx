@@ -27,6 +27,8 @@ import { buildPhotoPayload, emptyFramePayload } from '../../utils/photoTransfer'
 import { useGestureStore } from '../../stores/gestureStore';
 import { CropOverlay } from './CropOverlay';
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from '../common/ContextMenu';
+import { CanvasSlideBackgrounds, slideBackdropStyle } from './CanvasSlideBackgrounds';
+import { getSlideBackground } from '../../utils/slideBackground';
 import {
   canResetCrop,
   centerOnSlide,
@@ -34,7 +36,11 @@ import {
   resetAspectRatio,
   resetCrop,
   toggleFlip,
+  canHaveBorder,
+  removeBorder,
+  setBorder,
 } from '../../services/elementActions';
+import { useColorPopoverStore } from '../../stores/colorPopoverStore';
 import { REGISTRY_BY_ID } from '../../utils/keyboardShortcuts/registry';
 import { formatKeystroke } from '../../utils/keyboardShortcuts/keystroke';
 
@@ -1522,6 +1528,23 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   const handleFlipVertical = runOnMenuElement((id) => toggleFlip(id, 'y'));
   const handleCenterOnSlide = runOnMenuElement((id) => centerOnSlide(id, designSize, numSlides));
   const handleResetCrop = runOnMenuElement(resetCrop);
+  const handleRemoveBorder = runOnMenuElement(removeBorder);
+
+  /** Add a default border if there is none, then open its editor at the menu. */
+  const handleBorderFromMenu = () => {
+    const id = contextMenu.elementId;
+    if (id) {
+      if (!elementMap.get(id)?.border) setBorder(id, {});
+      useColorPopoverStore.getState().open({ kind: 'border', elementId: id }, contextMenu.position);
+    }
+    closeContextMenu();
+  };
+
+  const handleSlideBackgroundFromMenu = () => {
+    const slideIndex = contextMenu.slideIndex ?? currentSlideIndex;
+    useColorPopoverStore.getState().open({ kind: 'slideBackground', slideIndex }, contextMenu.position);
+    closeContextMenu();
+  };
   const handleResetAspectRatio = runOnMenuElement(resetAspectRatio);
   const handleDuplicateFromMenu = runOnMenuElement(() => void duplicateSelectedElement());
   const handleBringForward = runOnMenuElement((id) => void moveLayerForward(id));
@@ -1610,7 +1633,8 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
       templateName,
       project.aspectRatio,
       elements,
-      designSize.width
+      designSize.width,
+      getSlideBackground(slides[slideIndex])
     );
     setContextMenu({ ...contextMenu, isOpen: false });
   };
@@ -1918,11 +1942,12 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
             onSlideDelete={removeSlide}
           />
 
-          {/* Canvas background (white slides) */}
+          {/* Canvas backdrop (slide backgrounds outside the stage window) */}
           <div
             ref={backdropRef}
-            className={`absolute bg-white shadow-lg ${isFileDragOver ? 'ring-2 ring-blue-400 ring-opacity-50' : ''}`}
+            className={`absolute shadow-lg ${isFileDragOver ? 'ring-2 ring-blue-400 ring-opacity-50' : ''}`}
             style={{
+              ...slideBackdropStyle(slides),
               left: 24,
               top: 0,
               width: totalCanvasWidth * zoomLevel,
@@ -1957,14 +1982,11 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
                 x={stageOverflow - stageWindow.x}
                 y={stageOverflow - stageWindow.y}
               >
-                {/* White background for thumbnail captures */}
-                <Rect
-                  x={0}
-                  y={0}
-                  width={totalDesignWidth}
-                  height={designSize.height}
-                  fill="white"
-                  listening={false}
+                {/* Slide background colours */}
+                <CanvasSlideBackgrounds
+                  slides={slides}
+                  slideWidth={designSize.width}
+                  slideHeight={designSize.height}
                 />
                 {/* Clip group keeps element images within canvas bounds while
                     allowing the Transformer (outside this Group) to draw handles beyond */}
@@ -2263,6 +2285,16 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
             <ContextMenuItem onClick={handleFlipVertical}>
               Flip Vertical
             </ContextMenuItem>
+            {contextMenuElement && canHaveBorder(contextMenuElement) && (
+              <ContextMenuItem onClick={handleBorderFromMenu}>
+                {contextMenuElement.border ? 'Edit Border…' : 'Add Border…'}
+              </ContextMenuItem>
+            )}
+            {contextMenuElement?.border && (
+              <ContextMenuItem onClick={handleRemoveBorder}>
+                Remove Border
+              </ContextMenuItem>
+            )}
             <ContextMenuItem onClick={handleCenterOnSlide}>
               Center on Slide
             </ContextMenuItem>
@@ -2297,6 +2329,9 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
             <ContextMenuSeparator />
             <ContextMenuItem onClick={handleDuplicateSlide}>
               Duplicate Slide
+            </ContextMenuItem>
+            <ContextMenuItem onClick={handleSlideBackgroundFromMenu}>
+              Background Color…
             </ContextMenuItem>
             <ContextMenuItem onClick={handleSaveSlideAsTemplate}>
               Save Slide as Template

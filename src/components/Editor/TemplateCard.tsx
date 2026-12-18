@@ -1,5 +1,7 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, Fragment } from 'react';
 import { Stage, Layer, Rect } from 'react-konva';
+import { getScaledBorderRect } from '../../utils/photoBorder';
+import { getTemplateBackground } from '../../utils/slideBackground';
 import type { Template } from '../../types';
 import { DESIGN_HEIGHT } from '../../utils/designConstants';
 
@@ -121,25 +123,30 @@ export function TemplateCard({
       </button>
 
       <div
-        className="rounded overflow-hidden bg-white mx-auto"
+        className="rounded overflow-hidden mx-auto"
         style={{ width: previewWidth, height: PREVIEW_HEIGHT }}
       >
         <Stage width={previewWidth} height={PREVIEW_HEIGHT} listening={false}>
           <Layer listening={false}>
-            <Rect x={0} y={0} width={previewWidth} height={PREVIEW_HEIGHT} fill="white" />
-            {template.elements.map((element) => (
-              <Rect
-                key={element.id}
-                x={element.x * scale}
-                y={element.y * scale}
-                width={element.width * scale}
-                height={element.height * scale}
-                rotation={element.rotation}
-                fill="#e5e7eb"
-                stroke="#d1d5db"
-                strokeWidth={1}
-              />
-            ))}
+            <Rect x={0} y={0} width={previewWidth} height={PREVIEW_HEIGHT} fill={getTemplateBackground(template)} />
+            {template.elements.map((element) => {
+              const border = getScaledBorderRect(element, scale);
+              return (
+                <Fragment key={element.id}>
+                  {border && <Rect {...border} listening={false} />}
+                  <Rect
+                    x={element.x * scale}
+                    y={element.y * scale}
+                    width={element.width * scale}
+                    height={element.height * scale}
+                    rotation={element.rotation}
+                    fill="#e5e7eb"
+                    stroke="#d1d5db"
+                    strokeWidth={1}
+                  />
+                </Fragment>
+              );
+            })}
           </Layer>
         </Stage>
       </div>

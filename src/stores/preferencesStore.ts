@@ -3,6 +3,13 @@ import type { Preferences } from '../types';
 import { getPreferences, savePreferences } from '../services/tauri';
 import { useShortcutsStore } from './shortcutsStore';
 import { DEFAULT_CANVAS_RESOLUTION } from '../constants/canvasResolutions';
+import {
+  MAX_RECENT_COLORS,
+  MAX_SAVED_COLORS,
+  normalizeHex,
+  sanitizeColorList,
+  withRecentColor,
+} from '../utils/color';
 
 export const DEFAULT_PROJECT_UNLOAD_DELAY_SECONDS = 30;
 /** Upper bound for the setting — a day. Beyond that it's "never", in effect. */
@@ -28,6 +35,10 @@ interface PreferencesState {
   setCustomAspectRatios: (ratios: Preferences['customAspectRatios']) => Promise<void>;
   /** Seconds to keep a project in memory after leaving it + persist. */
   setProjectUnloadDelaySeconds: (seconds: number) => Promise<void>;
+  /** Record a colour the user applied (front of the recent list) + persist. */
+  addRecentColor: (color: string) => Promise<void>;
+  /** Add `color` to the saved swatches, or remove it if already saved + persist. */
+  toggleSavedColor: (color: string) => Promise<void>;
 }
 
 /** The effective unload delay, with the default applied and range enforced. */
@@ -46,6 +57,8 @@ const defaultPreferences: Preferences = {
   canvasResolution: DEFAULT_CANVAS_RESOLUTION,
   snapGuideVisibility: { canvas: false, margin: false, grid: false },
   projectUnloadDelaySeconds: DEFAULT_PROJECT_UNLOAD_DELAY_SECONDS,
+  recentColors: [],
+  savedColors: [],
 };
 
 export const usePreferencesStore = create<PreferencesState>((set, get) => ({
@@ -69,6 +82,8 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
         },
         projectUnloadDelaySeconds:
           prefs.projectUnloadDelaySeconds ?? defaultPreferences.projectUnloadDelaySeconds,
+        recentColors: sanitizeColorList(prefs.recentColors, MAX_RECENT_COLORS),
+        savedColors: sanitizeColorList(prefs.savedColors, MAX_SAVED_COLORS),
       };
       set({ preferences: merged, isLoading: false });
       applyTheme(merged.theme);
@@ -151,6 +166,35 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
     if (!Number.isFinite(seconds)) return;
     const clamped = Math.min(Math.max(0, Math.round(seconds)), MAX_PROJECT_UNLOAD_DELAY_SECONDS);
     const newPrefs = { ...get().preferences, projectUnloadDelaySeconds: clamped };
+    set({ preferences: newPrefs });
+    try {
+      await savePreferences(newPrefs);
+    } catch (error) {
+      console.error('Failed to save preferences:', error);
+    }
+  },
+
+  addRecentColor: async (color) => {
+    const prefs = get().preferences;
+    const recentColors = withRecentColor(prefs.recentColors, color);
+    if (recentColors.join() === prefs.recentColors.join()) return;
+    const newPrefs = { ...prefs, recentColors };
+    set({ preferences: newPrefs });
+    try {
+      await savePreferences(newPrefs);
+    } catch (error) {
+      console.error('Failed to save preferences:', error);
+    }
+  },
+
+  toggleSavedColor: async (color) => {
+    const norm = normalizeHex(color);
+    if (!norm) return;
+    const prefs = get().preferences;
+    const savedColors = prefs.savedColors.includes(norm)
+      ? prefs.savedColors.filter((c) => c !== norm)
+      : [...prefs.savedColors, norm].slice(-MAX_SAVED_COLORS);
+    const newPrefs = { ...prefs, savedColors };
     set({ preferences: newPrefs });
     try {
       await savePreferences(newPrefs);

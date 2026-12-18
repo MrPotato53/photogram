@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import type { RefObject } from 'react';
 import { Image as KonvaImage, Group, Rect } from 'react-konva';
 import type Konva from 'konva';
@@ -8,6 +8,7 @@ import { planPhotoDraw } from '../../utils/konvaPhotoProps';
 import { useNodeFollowers } from '../../hooks/canvas/useNodeFollowers';
 import { applyPhotoCache, photoRasterInfo, targetRasterRatio, type RasterPolicy } from '../../utils/photoRaster';
 import { registerRasterTarget } from '../../services/photoRasterQueue';
+import { getBorder, getBorderRect, makeBorderedHitFunc } from '../../utils/photoBorder';
 
 interface CanvasElementRendererProps {
   element: Element;
@@ -75,6 +76,15 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
     [element.id, onDragStart]
   );
   const strokeRef = useRef<Konva.Rect>(null);
+  // Photo border: drawn beneath the photo, follows it like the stroke.
+  const borderRef = useRef<Konva.Rect>(null);
+  const border = getBorder(element);
+  const borderWidth = border?.width ?? 0;
+  // Clicking or dragging the border acts on the photo.
+  const hitFunc = useMemo(
+    () => (borderWidth > 0 ? makeBorderedHitFunc(borderWidth) : rectHitFunc),
+    [borderWidth]
+  );
   // Visual group for the content-rotation branch. Follows the interaction
   // node via useNodeFollowers, same as the selection stroke.
   const clipGroupRef = useRef<Konva.Group>(null);
@@ -199,10 +209,11 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
   // to remember to re-seat them.
   useNodeFollowers(
     interactiveRef,
-    [strokeRef, clipGroupRef],
+    [strokeRef, clipGroupRef, borderRef],
     [
       element.id,
       isSelected,
+      !!border,
       isBeingCropped,
       (element.contentRotation ?? 0) !== 0,
       loadedImage,
@@ -218,7 +229,16 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
     const centerY = element.height / 2;
 
     return (
+      <>
+      {/* Border: a sibling that follows the group (a child would enlarge
+          the transform handles' box, which Konva measures from children). */}
+      {border && (
+        <Rect ref={borderRef} {...getBorderRect(element, border)} listening={false} perfectDrawEnabled={false} />
+      )}
       <Group
+        ref={(node) => {
+          interactiveRef.current = node;
+        }}
         key={element.id}
         id={element.id}
         x={element.x}
@@ -243,7 +263,7 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
           strokeWidth={isSelected ? SELECTED_OUTLINE_PX : FRAME_OUTLINE_PX}
           strokeScaleEnabled={false}
           dash={isSelected ? undefined : [8, 4]}
-          hitFunc={rectHitFunc}
+          hitFunc={hitFunc}
         />
         {/* Plus icon - horizontal line */}
         <Rect
@@ -264,6 +284,7 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
           listening={false}
         />
       </Group>
+      </>
     );
   }
 
@@ -273,7 +294,16 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
   // Show placeholder for missing/broken images
   if (!loadedImage) {
     return (
+      <>
+      {/* Border: a sibling that follows the group (a child would enlarge
+          the transform handles' box, which Konva measures from children). */}
+      {border && (
+        <Rect ref={borderRef} {...getBorderRect(element, border)} listening={false} perfectDrawEnabled={false} />
+      )}
       <Group
+        ref={(node) => {
+          interactiveRef.current = node;
+        }}
         key={element.id}
         id={element.id}
         x={element.x}
@@ -297,7 +327,7 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
           stroke={isSelected ? '#3b82f6' : '#fca5a5'}
           strokeWidth={isSelected ? SELECTED_OUTLINE_PX : FRAME_OUTLINE_PX}
           strokeScaleEnabled={false}
-          hitFunc={rectHitFunc}
+          hitFunc={hitFunc}
         />
         {/* X icon - diagonal lines */}
         <Rect
@@ -323,6 +353,7 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
           listening={false}
         />
       </Group>
+      </>
     );
   }
 
@@ -387,6 +418,9 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
   if (plan.kind === 'rotated') {
     return (
       <>
+        {border && (
+          <Rect ref={borderRef} {...getBorderRect(element, border)} listening={false} perfectDrawEnabled={false} />
+        )}
         <Group
           ref={clipGroupRef}
           key={`${element.id}-clip`}
@@ -427,7 +461,7 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
           onDragEnd={handleDragEnd}
           onTransformEnd={handleTransformEnd}
           perfectDrawEnabled={false}
-          hitFunc={rectHitFunc}
+          hitFunc={hitFunc}
         />
         {isSelected && (
           <Rect
@@ -450,6 +484,15 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
 
   return (
     <>
+      {border && (
+        <Rect
+          ref={borderRef}
+          // Same flip scale as the image node it follows (see getBorderRect).
+          {...getBorderRect(element, border, flipScaleX, flipScaleY)}
+          listening={false}
+          perfectDrawEnabled={false}
+        />
+      )}
       <KonvaImage
         // Two roles: the cache target, and the node the user drags — so the
         // selection stroke follows THIS node.
@@ -469,7 +512,7 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
         onDragEnd={handleDragEnd}
         onTransformEnd={handleTransformEnd}
         perfectDrawEnabled={false}
-        hitFunc={rectHitFunc}
+        hitFunc={hitFunc}
       />
       {/* Selection stroke — separate node so selecting/deselecting doesn't
           invalidate the KonvaImage cache (a full re-rasterize of the source). */}

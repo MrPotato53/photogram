@@ -7,9 +7,11 @@ import { useCropStore } from '../../stores/cropStore';
 import { useSnapStore, type SnapSettings, type SnapSettingsUpdate, type GuideType } from '../../stores/snapStore';
 import { getCropWindow } from '../../utils/photoFraming';
 import { transformAboutCenter } from '../../utils/elementGeometry';
-import { canResetCrop, resetCrop, toggleFlip } from '../../services/elementActions';
+import { canHaveBorder, canResetCrop, resetCrop, setBorder, toggleFlip } from '../../services/elementActions';
+import { useColorPopoverStore, COLOR_POPOVER_TRIGGER_ATTR } from '../../stores/colorPopoverStore';
 import { NumberInput } from '../common/NumberInput';
 import {
+  BorderIcon,
   CropIcon,
   FlipHorizontalIcon,
   FlipVerticalIcon,
@@ -23,17 +25,20 @@ import { DESIGN_HEIGHT, getSlideWidth } from '../../utils/designConstants';
 interface IconButtonProps {
   icon: React.ReactNode;
   label: string;
-  onClick: () => void;
+  onClick: (e: React.MouseEvent<HTMLButtonElement>) => void;
   disabled?: boolean;
   active?: boolean;
+  /** Opens the colour popover: clicking it again shouldn't count as an outside click. */
+  isPopoverTrigger?: boolean;
 }
 
-function IconButton({ icon, label, onClick, disabled = false, active = false }: IconButtonProps) {
+function IconButton({ icon, label, onClick, disabled = false, active = false, isPopoverTrigger }: IconButtonProps) {
   return (
     <button
       onClick={onClick}
       disabled={disabled}
       title={label}
+      {...(isPopoverTrigger ? { [COLOR_POPOVER_TRIGGER_ATTR]: '' } : {})}
       className={clsx(
         'p-1.5 rounded transition-colors',
         disabled
@@ -402,6 +407,21 @@ export function EditBar() {
   const handleResetRotation = () => handleRotation('commit')(0);
 
   const isCropResettable = !!selectedElement && canResetCrop(selectedElement);
+  const canEditBorder = !!selectedElement && canHaveBorder(selectedElement) && !isCropping;
+
+  /** Toggle the border editor under the button, adding a default border first. */
+  const handleBorderButton = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (!selectedElement || !canEditBorder) return;
+    const popover = useColorPopoverStore.getState();
+    const target = popover.target;
+    if (target?.kind === 'border' && target.elementId === selectedElement.id) {
+      popover.close();
+      return;
+    }
+    if (!selectedElement.border) setBorder(selectedElement.id, {});
+    const rect = e.currentTarget.getBoundingClientRect();
+    popover.open({ kind: 'border', elementId: selectedElement.id }, { x: rect.left, y: rect.bottom + 4 });
+  };
 
   if (!editBarOpen) {
     return (
@@ -473,6 +493,29 @@ export function EditBar() {
             disabled={!isCropResettable || isCropping}
           />
         </div>
+
+        {/* Separator */}
+        <div className="w-px h-5 bg-theme-border" />
+
+        {/* Photo border */}
+        <IconButton
+          icon={
+            <span className="relative block">
+              <BorderIcon />
+              {selectedElement?.border && (
+                <span
+                  className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-sm border border-theme-bg-secondary"
+                  style={{ backgroundColor: selectedElement.border.color }}
+                />
+              )}
+            </span>
+          }
+          label={selectedElement?.border ? 'Edit Border' : 'Add Border'}
+          onClick={handleBorderButton}
+          disabled={!canEditBorder}
+          active={!!selectedElement?.border}
+          isPopoverTrigger
+        />
 
         {/* Separator */}
         <div className="w-px h-5 bg-theme-border" />

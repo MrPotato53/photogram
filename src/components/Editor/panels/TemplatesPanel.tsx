@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { useProjectStore } from '../../../stores/projectStore';
+import { getSlideBackground, getTemplateBackground } from '../../../utils/slideBackground';
 import { useSlideStore } from '../../../stores/slideStore';
 import { useTemplatesStore, templatesUndoStack } from '../../../stores/templatesStore';
 import { useClickFocusedUndoStackScope } from '../../../hooks/undo/useUndoScope';
@@ -36,10 +37,10 @@ function TemplatePreview({
 
   return (
     <div
-      className={`relative rounded overflow-hidden bg-white cursor-grab transition-all hover:ring-2 hover:ring-blue-500 ${
+      className={`relative rounded overflow-hidden cursor-grab transition-all hover:ring-2 hover:ring-blue-500 ${
         isDragging ? 'opacity-30 scale-95' : ''
       }`}
-      style={{ width: previewWidth, height: previewHeight }}
+      style={{ width: previewWidth, height: previewHeight, backgroundColor: getTemplateBackground(template) }}
       onDoubleClick={onDoubleClick}
       onContextMenu={onContextMenu}
       onMouseDown={onMouseDown}
@@ -66,6 +67,8 @@ function TemplatePreview({
             width: el.width * scale,
             height: el.height * scale,
             transform: `rotate(${el.rotation}deg)`,
+            // Square border outside the slot, scaled with the preview.
+            boxShadow: el.border ? `0 0 0 ${el.border.width * scale}px ${el.border.color}` : undefined,
           }}
         />
       ))}
@@ -233,7 +236,8 @@ export function TemplatesPanel() {
       templateName,
       project.aspectRatio,
       project.elements,
-      designWidth
+      designWidth,
+      getSlideBackground(project.slides[currentSlideIndex])
     );
   }, [templates.length, saveSlideAsTemplate, project, designWidth]);
 
