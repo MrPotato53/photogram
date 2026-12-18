@@ -246,6 +246,11 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
 
   // Auto-scroll hook
   const isDraggingRef = useRef<boolean>(false); // Track if we're currently dragging
+  // True only while an undo-cancel is stopping the drag. Konva's stopDrag()
+  // fires dragend synchronously, and without this flag handleDragEnd would
+  // commit the half-finished move (or a held F/R/S drop) into history —
+  // leaving a phantom entry that made the NEXT undo appear to do nothing.
+  const isCancellingDragRef = useRef<boolean>(false);
 
   // Snap lines for the active drag/transform. Computed once on drag or
   // transform start (they depend only on other elements + slide geometry,
@@ -973,10 +978,16 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
         cancel: () => {
           const node = stageRef.current?.findOne(`#${elementId}`);
           if (node) {
-            node.stopDrag();
+            isCancellingDragRef.current = true;
+            try {
+              node.stopDrag();
+            } finally {
+              isCancellingDragRef.current = false;
+            }
             node.x(originX);
             node.y(originY);
           }
+          stopAutoScroll();
           isDraggingRef.current = false;
           useElementStore.getState().setDraggingElement(false);
           dragSnapLinesRef.current = null;
@@ -1020,11 +1031,14 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
           numSlides
         )
       : null;
-  }, [snapEnabled, elements, totalDesignWidth, designSize.height, designSize.width, numSlides, snapSettings, selectElement, elementMap, setCurrentSlide]);
+  }, [snapEnabled, elements, totalDesignWidth, designSize.height, designSize.width, numSlides, snapSettings, selectElement, elementMap, setCurrentSlide, stopAutoScroll]);
 
   // Handle drag end - apply final snap (or fill mode) and persist position
   const handleDragEnd = useCallback(
     (elementId: string, e: Konva.KonvaEventObject<DragEvent>) => {
+      // Undo cancelled this drag; the cancel handler restores and cleans up.
+      if (isCancellingDragRef.current) return;
+
       const node = e.target;
       const element = elementMap.get(elementId);
       if (!element) return;

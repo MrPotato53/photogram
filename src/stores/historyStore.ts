@@ -227,6 +227,11 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
   },
 
   undo: () => {
+    // A just-finished transform sits in pendingSnapshot for debounceMs
+    // before it becomes an entry. Undo must see it: otherwise ⌘Z right
+    // after a drop reverts the edit BEFORE it, and the pending commit then
+    // lands on top of the restored state when its timer fires.
+    get().commitPending();
     const { entries, currentIndex, isUndoRedoInProgress } = get();
 
     // Can't undo if already in progress or at the beginning
@@ -296,6 +301,9 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
   },
 
   redo: () => {
+    // Same as undo: a pending edit is the newest state, and committing it
+    // truncates the redo branch, which is correct — nothing to redo into.
+    get().commitPending();
     const { entries, currentIndex, isUndoRedoInProgress } = get();
 
     // Can't redo if already in progress or at the end

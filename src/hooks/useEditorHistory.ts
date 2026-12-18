@@ -29,7 +29,10 @@ export function useEditorHistory(): EditorHistoryControls {
   const cropIndex = useCropStore((s) => s.cropHistoryIndex);
   const cropLength = useCropStore((s) => s.cropHistory.length);
 
-  const globalCanUndo = useHistoryStore((s) => !s.isUndoRedoInProgress && s.currentIndex > 0);
+  // A pending (debounced) transform counts: undo commits it, then reverts it.
+  const globalCanUndo = useHistoryStore(
+    (s) => !s.isUndoRedoInProgress && (s.currentIndex > 0 || s.pendingSnapshot !== null)
+  );
   const globalCanRedo = useHistoryStore(
     (s) => !s.isUndoRedoInProgress && s.currentIndex < s.entries.length - 1
   );

@@ -155,6 +155,47 @@ await check('closing a lower scope first keeps the top one active', () => {
   eq(calls, ['b'], 'b still on top');
 });
 
+// ── editor history: debounced transforms ─────────────────────────────
+// The Tauri invoke used to persist an undo is not available in Node; the
+// store calls it in a microtask, so stub the IPC bridge.
+globalThis.window = { __TAURI_INTERNALS__: { invoke: async (_cmd, args) => args?.project ?? null } };
+const H = await bundle('src/stores/historyStore.ts', 'history.mjs');
+
+function makeProjectStore(initialX) {
+  let project = {
+    id: 'p', elements: [{ id: 'e', x: initialX }], slides: [], mediaPool: [],
+  };
+  return {
+    get: () => project,
+    store: () => ({
+      project,
+      setProjectSilent: (next) => { project = next; },
+    }),
+    set: (next) => { project = next; },
+  };
+}
+
+function moveTo(ps, x, source) {
+  const next = { ...ps.get(), elements: [{ id: 'e', x }] };
+  ps.set(next);
+  H.useHistoryStore.getState().pushState(next, { source, actionType: 'update' });
+}
+
+await check('undo straight after a drop (inside the debounce) reverts THAT drop', () => {
+  const ps = makeProjectStore(0);
+  H.setProjectStoreGetter(ps.store);
+  const hs = H.useHistoryStore.getState();
+  hs.clear();
+  hs.pushState(ps.get(), { source: 'element', actionType: 'add' });
+  moveTo(ps, 10, 'element');
+  moveTo(ps, 20, 'transform'); // still pending: no timer has fired
+  H.useHistoryStore.getState().undo();
+  eq(ps.get().elements[0].x, 10, 'undo reverts the just-finished move, not the one before');
+  eq(H.useHistoryStore.getState().pendingSnapshot, null, 'nothing left to commit on top later');
+  H.useHistoryStore.getState().redo();
+  eq(ps.get().elements[0].x, 20, 'redo brings the move back');
+});
+
 rmSync(outDir, { recursive: true, force: true });
 
 if (failures.length > 0) {
