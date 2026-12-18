@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import { useProjectsStore, projectsUndoStack } from '../../stores/projectsStore';
 import { useUndoStackScope } from '../../hooks/undo/useUndoScope';
 import { usePreferencesStore } from '../../stores/preferencesStore';
@@ -10,6 +10,7 @@ import { RenameModal } from './RenameModal';
 import { KeyboardShortcutsModal } from '../KeyboardShortcutsModal';
 import { ConfirmDialog, Select } from '../common';
 import { useShortcutsStore } from '../../stores/shortcutsStore';
+import { searchByName } from '../../utils/projectSearch';
 import type { AspectRatio, Template } from '../../types';
 
 const SORT_OPTIONS = [
@@ -28,14 +29,23 @@ export function HomePage() {
   const { openProject } = useTabsStore();
 
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const isShortcutsOpen = useShortcutsStore((s) => s.modalOpen);
   const setIsShortcutsOpen = useShortcutsStore((s) => s.setModalOpen);
 
   // Global Cmd+/ — open the shortcuts modal from anywhere on the home page.
   // The editor wires this same action through useEditorShortcuts; this
   // listener is for the home screen where that hook isn't mounted.
+  // Cmd+F focuses the project search, as in any app with a search field.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const id = useShortcutsStore.getState().matchEvent(e);
       if (id === 'openShortcuts') {
@@ -78,6 +88,14 @@ export function HomePage() {
         return sorted;
     }
   }, [projects, preferences.sortBy]);
+
+  // Search filters the sorted list; matches nearer the front of the name
+  // rank first, ties keep the chosen sort.
+  const visibleProjects = useMemo(
+    () => searchByName(sortedProjects, searchQuery),
+    [sortedProjects, searchQuery]
+  );
+  const isSearching = searchQuery.trim() !== '';
 
   const existingNames = useMemo(() => projects.map((p) => p.name), [projects]);
 
@@ -125,6 +143,23 @@ export function HomePage() {
       <header className="flex items-center justify-between px-5 py-3 border-b border-theme-border">
         <h1 className="text-lg font-semibold text-theme-text">Photogram</h1>
         <div className="flex items-center gap-3">
+          <input
+            ref={searchInputRef}
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setSearchQuery('');
+                e.currentTarget.blur();
+              }
+            }}
+            placeholder="Search projects"
+            aria-label="Search projects"
+            spellCheck={false}
+            autoComplete="off"
+            className="w-56 px-2.5 py-1.5 text-sm rounded-md bg-theme-bg-tertiary border border-theme-border text-theme-text placeholder:text-theme-text-muted hover:border-theme-border-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors"
+          />
           <Select
             options={SORT_OPTIONS}
             value={preferences.sortBy}
@@ -142,8 +177,8 @@ export function HomePage() {
           </div>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-            <NewProjectCard onClick={() => setIsNewModalOpen(true)} />
-            {sortedProjects.map((project) => (
+            {!isSearching && <NewProjectCard onClick={() => setIsNewModalOpen(true)} />}
+            {visibleProjects.map((project) => (
               <ProjectCard
                 key={project.id}
                 project={project}
@@ -158,6 +193,12 @@ export function HomePage() {
         {!isLoading && projects.length === 0 && (
           <div className="text-center text-theme-text-muted mt-8">
             <p>No projects yet. Create your first one!</p>
+          </div>
+        )}
+
+        {!isLoading && isSearching && projects.length > 0 && visibleProjects.length === 0 && (
+          <div className="text-center text-theme-text-muted mt-8">
+            <p>No projects match “{searchQuery.trim()}”.</p>
           </div>
         )}
       </main>
