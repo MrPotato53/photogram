@@ -29,3 +29,9 @@ image = "0.25"
 kamadak-exif = "0.5"
 rayon = "1.10"
 base64 = "0.22"
+
+# Screen colour dropper (commands/color_sampler.rs): the system NSColorSampler.
+# Same versions tauri already pulls in, so nothing new is downloaded.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSColor", "NSColorSampler", "NSColorSpace"] }
+block2 = "0.6.2"

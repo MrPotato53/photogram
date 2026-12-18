@@ -2,6 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { usePreferencesStore } from '../../stores/preferencesStore';
 import { hexToHsv, hsvToHex, normalizeHex, type Hsv } from '../../utils/color';
+import { sampleScreenColor } from '../../services/tauri';
+import { PipetteIcon } from './icons';
+
+// The screen dropper uses the macOS system sampler; elsewhere it's hidden.
+const CAN_SAMPLE_SCREEN = /Mac/i.test(navigator.platform);
 
 export type ColorPhase = 'live' | 'commit';
 
@@ -143,7 +148,42 @@ function HexField({ value, onCommit }: { value: string; onCommit: (hex: string) 
         className="flex-1 min-w-0 px-2 py-1 text-xs font-mono rounded bg-theme-bg-tertiary border border-theme-border text-theme-text focus:outline-none focus:border-blue-500"
         aria-label="Hex colour"
       />
+      {CAN_SAMPLE_SCREEN && <ScreenDropper onPick={onCommit} />}
     </div>
+  );
+}
+
+/** Pick a colour from anywhere on screen, other apps included. */
+function ScreenDropper({ onPick }: { onPick: (hex: string) => void }) {
+  const [isSampling, setIsSampling] = useState(false);
+
+  const sample = async () => {
+    setIsSampling(true);
+    try {
+      const picked = await sampleScreenColor();
+      const hex = picked ? normalizeHex(picked) : null;
+      if (hex) onPick(hex);
+    } catch (error) {
+      console.error('Screen colour dropper failed:', error);
+    } finally {
+      setIsSampling(false);
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={sample}
+      disabled={isSampling}
+      title="Pick a colour from the screen"
+      aria-label="Pick a colour from the screen"
+      className={clsx(
+        'shrink-0 p-1 rounded text-theme-text-secondary hover:text-theme-text hover:bg-theme-bg-tertiary transition-colors',
+        isSampling && 'text-blue-500'
+      )}
+    >
+      <PipetteIcon className="w-4 h-4" />
+    </button>
   );
 }
 

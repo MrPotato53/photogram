@@ -3005,10 +3005,12 @@ name = "photogram"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "block2",
  "chrono",
  "image",
  "kamadak-exif",
  "log",
+ "objc2-app-kit",
  "rayon",
  "serde",
  "serde_json",

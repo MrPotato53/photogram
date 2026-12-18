@@ -7,7 +7,7 @@ use commands::{
     bulk_relink_media, check_media_exists, create_project, delete_element_asset, delete_media,
     delete_project, delete_template, embed_element_asset, export_slides, get_all_projects,
     get_preferences, get_project, get_templates, import_media_files, relink_media, rename_project,
-    reorder_templates, replace_templates, restore_project, save_preferences, save_project_thumbnail, save_template, show_in_folder,
+    reorder_templates, replace_templates, restore_project, sample_screen_color, save_preferences, save_project_thumbnail, save_template, show_in_folder,
     update_project,
 };
 
@@ -115,6 +115,7 @@ pub fn run() {
             replace_templates,
             restore_project,
             export_slides,
+            sample_screen_color,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

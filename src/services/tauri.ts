@@ -161,3 +161,11 @@ export async function exportSlides(
     slideImageData,
   });
 }
+
+/**
+ * Opens the system colour sampler (macOS) so the user can pick a colour
+ * anywhere on screen. Resolves to `#rrggbb`, or null if they cancel.
+ */
+export async function sampleScreenColor(): Promise<string | null> {
+  return invoke('sample_screen_color');
+}
