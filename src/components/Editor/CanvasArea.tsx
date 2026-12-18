@@ -66,16 +66,18 @@ interface CanvasAreaProps {
 
 const MAX_SLIDES = 20;
 
-// Pixel buffer around the canvas where the Konva Stage continues to render
-// and accept input. Lets Transformer handles (rotation knob, corner anchors)
-// and partly-off-canvas image content remain visible past the canvas edge.
+// Guaranteed handle buffer around the canvas, part of the area the Konva
+// Stage may cover. The Stage is viewport-sized (utils/canvasViewport) and
+// also extends across the scroll container's whole scrollable area, so a
+// photo dragged off the slides keeps its border and Transformer handles
+// visible and interactive anywhere on screen — at no extra pixel cost, since
+// the Stage never exceeds the visible window plus overscan. This buffer only
+// matters where the scroll area is tighter than it: it keeps the rotation
+// knob (50px) reachable past the canvas edge when zoomed in.
 // The scroll container is extended vertically beyond the viewport (negative
 // top/bottom inset, matched by paddingTop/paddingBottom = STAGE_OVERFLOW)
-// and clipped by the outer container's overflow-hidden, so this Stage
-// extension lives entirely inside scroll padding — it never inflates
-// scrollHeight at default zoom, even though the canvas now fills the viewport.
-// Kept at 60 (covers Konva's 50px rotation knob + handle radius) because
-// every extra pixel of Stage grows the GPU composite cost on every redraw.
+// and clipped by the outer container's overflow-hidden, so the buffer lives
+// inside scroll padding and never inflates scrollHeight at default zoom.
 const STAGE_OVERFLOW = 60;
 
 // Extra paddingTop above STAGE_OVERFLOW. Reserved exclusively for the slide

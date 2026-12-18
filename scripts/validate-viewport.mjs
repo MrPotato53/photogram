@@ -63,6 +63,8 @@ const virtualSize = (zoom) => ({
   h: SLIDE_H * zoom + 2 * OVERFLOW,
 });
 
+const box = (w, h) => ({ x: 0, y: 0, width: w, height: h });
+
 function covers(win, visible, vw, vh) {
   const l = Math.max(0, visible.x);
   const t = Math.max(0, visible.y);
@@ -77,7 +79,7 @@ check('window covers the visible region at every zoom and scroll position', () =
     for (let sx = -200; sx < w; sx += 137) {
       for (let sy = -200; sy < h; sy += 211) {
         const visible = { x: sx, y: sy, ...VIEW };
-        const win = V.computeStageWindow(visible, w, h);
+        const win = V.computeStageWindow(visible, box(w, h));
         assert(covers(win, visible, w, h), `zoom ${zoom} scroll ${sx},${sy}: window misses visible area`);
         assert(win.x >= 0 && win.y >= 0, 'window starts inside the virtual stage');
         assert(win.x + win.width <= Math.ceil(w) + 1 && win.y + win.height <= Math.ceil(h) + 1, 'window ends inside the virtual stage');
@@ -89,7 +91,7 @@ check('window covers the visible region at every zoom and scroll position', () =
 check('canvas pixel cost stops growing with zoom', () => {
   const area = (zoom) => {
     const { w, h } = virtualSize(zoom);
-    const win = V.computeStageWindow({ x: 500, y: 0, ...VIEW }, w, h);
+    const win = V.computeStageWindow({ x: 500, y: 0, ...VIEW }, box(w, h));
     return win.width * win.height;
   };
   const oldArea = (zoom) => virtualSize(zoom).w * virtualSize(zoom).h;
@@ -99,7 +101,7 @@ check('canvas pixel cost stops growing with zoom', () => {
 
 check('small content: window is exactly the old full-size Stage', () => {
   const { w, h } = { w: 2 * SLIDE_W * 0.5 + 2 * OVERFLOW, h: SLIDE_H * 0.5 + 2 * OVERFLOW };
-  const win = V.computeStageWindow({ x: -300, y: -200, ...VIEW }, w, h);
+  const win = V.computeStageWindow({ x: -300, y: -200, ...VIEW }, box(w, h));
   assert(win.x === 0 && win.y === 0, 'starts at origin');
   assert(win.width === Math.ceil(w) && win.height === Math.ceil(h), `full size (got ${win.width}x${win.height})`);
 });
@@ -107,22 +109,22 @@ check('small content: window is exactly the old full-size Stage', () => {
 check('scrolling inside the overscan keeps the window (no redraw)', () => {
   const { w, h } = virtualSize(2);
   const start = { x: 3000, y: 200, ...VIEW };
-  const win = V.computeStageWindow(start, w, h);
+  const win = V.computeStageWindow(start, box(w, h));
   for (const dx of [-100, -40, 0, 40, 100]) {
     const moved = { ...start, x: start.x + dx };
-    assert(V.windowStillValid(win, moved, w, h), `scroll by ${dx} should not reposition`);
+    assert(V.windowStillValid(win, moved, box(w, h)), `scroll by ${dx} should not reposition`);
   }
   const far = { ...start, x: start.x + VIEW.width };
-  assert(!V.windowStillValid(win, far, w, h), 'scrolling a full screen away repositions');
+  assert(!V.windowStillValid(win, far, box(w, h)), 'scrolling a full screen away repositions');
 });
 
 check('zoom or resize that changes the window size forces a reposition', () => {
   const small = virtualSize(0.25);
   const visible = { x: 0, y: 0, ...VIEW };
-  const win = V.computeStageWindow(visible, small.w, small.h);
+  const win = V.computeStageWindow(visible, box(small.w, small.h));
   const big = virtualSize(2);
-  assert(!V.windowStillValid(win, visible, big.w, big.h), 'size change detected');
-  assert(!V.windowStillValid(null, visible, big.w, big.h), 'no window yet → apply');
+  assert(!V.windowStillValid(win, visible, box(big.w, big.h)), 'size change detected');
+  assert(!V.windowStillValid(null, visible, box(big.w, big.h)), 'no window yet → apply');
 });
 
 check('content stays aligned with the DOM for any window (offsets cancel)', () => {
@@ -133,11 +135,55 @@ check('content stays aligned with the DOM for any window (offsets cancel)', () =
   const designX = 1234.5;
   const domX = (win) => originLeft + win.x + (OVERFLOW - win.x) + designX * layerScale;
   const { w, h } = virtualSize(3);
-  const a = V.computeStageWindow({ x: 0, y: 0, ...VIEW }, w, h);
-  const b = V.computeStageWindow({ x: 9000, y: 1500, ...VIEW }, w, h);
+  const a = V.computeStageWindow({ x: 0, y: 0, ...VIEW }, box(w, h));
+  const b = V.computeStageWindow({ x: 9000, y: 1500, ...VIEW }, box(w, h));
   assert(a.x !== b.x, 'test windows differ');
   assert(Math.abs(domX(a) - domX(b)) < 1e-9, 'design point lands on the same DOM pixel');
   assert(Number.isInteger(a.x) && Number.isInteger(b.y), 'window origin is whole pixels');
+});
+
+check('off-canvas: window fills the whole visible area the scroll area allows', () => {
+  // Small content centred in a big viewport: the scroll area is the whole
+  // client area, which starts well left of / above the virtual origin.
+  const { w, h } = virtualSize(0.25);
+  const scrollArea = { x: -500, y: -300, width: VIEW.width, height: VIEW.height + 2 * OVERFLOW };
+  const bounds = V.unionBounds(box(w, h), scrollArea);
+  const visible = { x: -500, y: -300 + OVERFLOW, ...VIEW };
+  const win = V.computeStageWindow(visible, bounds);
+  assert(win.x <= visible.x && win.x + win.width >= visible.x + visible.width, 'covers visible width');
+  assert(win.y <= visible.y && win.y + win.height >= visible.y + visible.height, 'covers visible height');
+});
+
+check('window never leaves the bounds, so it cannot grow the scroll extent', () => {
+  for (const zoom of [0.25, 1, 4]) {
+    const { w, h } = virtualSize(zoom);
+    const scrollArea = { x: -36.4, y: -90.2, width: Math.max(VIEW.width, w - 36), height: Math.max(VIEW.height, h + 30) };
+    const bounds = V.unionBounds(box(w, h), scrollArea);
+    for (let sx = -600; sx < w; sx += 173) {
+      const win = V.computeStageWindow({ x: sx, y: 0, ...VIEW }, bounds);
+      assert(win.x >= bounds.x && win.y >= bounds.y, `zoom ${zoom} sx ${sx}: starts inside`);
+      assert(win.x + win.width <= bounds.x + bounds.width, `zoom ${zoom} sx ${sx}: ends inside (x)`);
+      assert(win.y + win.height <= bounds.y + bounds.height, `zoom ${zoom} sx ${sx}: ends inside (y)`);
+      assert(V.windowStillValid(win, { x: sx, y: 0, ...VIEW }, bounds), 'fresh window is valid');
+    }
+  }
+});
+
+check('huge bounds never make the window bigger than view + overscan', () => {
+  const bounds = { x: -1e6, y: -1e6, width: 2e6, height: 2e6 };
+  const win = V.computeStageWindow({ x: 0, y: 0, ...VIEW }, bounds);
+  const cap = (VIEW.width + 2 * Math.max(V.VIEWPORT_OVERSCAN_MIN, VIEW.width * V.VIEWPORT_OVERSCAN_RATIO))
+    * (VIEW.height + 2 * Math.max(V.VIEWPORT_OVERSCAN_MIN, VIEW.height * V.VIEWPORT_OVERSCAN_RATIO));
+  assert(win.width * win.height <= cap + 1e-6, 'capped at view + overscan');
+});
+
+check('bounds shrinking under the window forces a reposition', () => {
+  const { w, h } = virtualSize(1);
+  const wide = V.unionBounds(box(w, h), { x: -800, y: 0, width: w + 800, height: h });
+  const visible = { x: -700, y: 0, ...VIEW };
+  const win = V.computeStageWindow(visible, wide);
+  assert(win.x < 0, 'window uses the extra room');
+  assert(!V.windowStillValid(win, visible, box(w, h)), 'stale window outside new bounds repositions');
 });
 
 // ── Photo raster density (utils/photoRaster) ───────────────────────────────

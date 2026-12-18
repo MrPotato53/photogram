@@ -3,7 +3,9 @@ import type { RefObject } from 'react';
 import type Konva from 'konva';
 import {
   computeStageWindow,
+  unionBounds,
   windowStillValid,
+  type StageBounds,
   type StageWindow,
   type VisibleRegion,
 } from '../../utils/canvasViewport';
@@ -18,11 +20,36 @@ interface UseCanvasViewportOptions {
   /** Virtual stage origin relative to stageContainer's border box. */
   originLeft: number;
   originTop: number;
-  /** Full (old) Stage size at the current zoom. */
+  /** Canvas plus the handle buffer at the current zoom (the old Stage size). */
   virtualWidth: number;
   virtualHeight: number;
   /** Layer offset inside the virtual stage (the handle buffer). */
   stageOverflow: number;
+}
+
+/**
+ * The scroll container's scrollable area in virtual-stage coordinates.
+ *
+ * The Stage may cover any of it: borders and Transformer handles of a photo
+ * dragged off the slides then draw wherever the user can see them, not just
+ * within the fixed handle buffer. Staying inside it matters — the Stage is
+ * absolutely positioned inside the scroll content, so extending past this
+ * area would add scrollable empty space. Its size is set by the DOM layout
+ * (never by the Stage, which stays inside it), so there is no feedback loop.
+ */
+function scrollableArea(
+  scroller: HTMLDivElement | null,
+  originX: number,
+  originY: number
+): StageBounds {
+  if (!scroller) return { x: 0, y: 0, width: 0, height: 0 };
+  const rect = scroller.getBoundingClientRect();
+  return {
+    x: rect.left + scroller.clientLeft - scroller.scrollLeft - originX,
+    y: rect.top + scroller.clientTop - scroller.scrollTop - originY,
+    width: scroller.scrollWidth,
+    height: scroller.scrollHeight,
+  };
 }
 
 /**
@@ -67,15 +94,21 @@ export function useCanvasViewport({
 
     const viewRect = viewport.getBoundingClientRect();
     const boxRect = stageContainer.getBoundingClientRect();
+    const originX = boxRect.left + g.originLeft;
+    const originY = boxRect.top + g.originTop;
     const visible: VisibleRegion = {
-      x: viewRect.left - (boxRect.left + g.originLeft),
-      y: viewRect.top - (boxRect.top + g.originTop),
+      x: viewRect.left - originX,
+      y: viewRect.top - originY,
       width: viewRect.width,
       height: viewRect.height,
     };
-    if (windowStillValid(windowRef.current, visible, g.virtualWidth, g.virtualHeight)) return;
+    const bounds = unionBounds(
+      { x: 0, y: 0, width: g.virtualWidth, height: g.virtualHeight },
+      scrollableArea(scrollContainerRef.current, originX, originY)
+    );
+    if (windowStillValid(windowRef.current, visible, bounds)) return;
 
-    const next = computeStageWindow(visible, g.virtualWidth, g.virtualHeight);
+    const next = computeStageWindow(visible, bounds);
     const prev = windowRef.current;
     windowRef.current = next;
 
@@ -90,7 +123,7 @@ export function useCanvasViewport({
       // Synchronous so the moved canvas and its new pixels hit the same paint.
       layer.draw();
     }
-  }, [stageRef, viewportRef, stageContainerRef]);
+  }, [stageRef, viewportRef, stageContainerRef, scrollContainerRef]);
 
   // After every render: zoom, slide count and window size all change the
   // virtual stage. Cheap when nothing moved (two rect reads, early return).
