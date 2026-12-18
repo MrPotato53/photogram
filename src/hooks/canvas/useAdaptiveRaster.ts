@@ -6,7 +6,12 @@ import {
   targetRasterRatio,
   type RasterPolicy,
 } from '../../utils/photoRaster';
-import { cancelRaster, getRasterTargets, requestRaster } from '../../services/photoRasterQueue';
+import {
+  cancelRaster,
+  getRasterTargets,
+  isRasterTargetInView,
+  requestRaster,
+} from '../../services/photoRasterQueue';
 
 /** Quiet time after zoom/scroll before photo densities are re-evaluated. */
 const SETTLE_MS = 200;
@@ -19,10 +24,6 @@ interface UseAdaptiveRasterOptions {
   zoomLevel: number;
   scale: number;
   settingKey: string;
-}
-
-function intersects(a: { x: number; y: number; width: number; height: number }, w: number, h: number): boolean {
-  return a.x < w && a.y < h && a.x + a.width > 0 && a.y + a.height > 0;
 }
 
 /**
@@ -47,13 +48,10 @@ export function useAdaptiveRaster({
     const stage = stageRef.current;
     const policy = policyRef.current;
     if (!stage || !policy) return;
-    const w = stage.width();
-    const h = stage.height();
     for (const [id, target] of getRasterTargets()) {
-      const node = target.node();
       const info = target.info();
-      if (!node || !info) continue;
-      const inView = intersects(node.getClientRect(), w, h);
+      if (!target.node() || !info) continue;
+      const inView = isRasterTargetInView(id);
       const zoom = inView ? policy.zoom : Math.min(policy.zoom, 1);
       const ratio = targetRasterRatio(policy, info, zoom);
       if (shouldRerasterize(target.currentRatio(), ratio)) {

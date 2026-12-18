@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { Tab } from '../types';
+import { releaseParkedSession } from '../services/projectSessions';
 
 interface TabsState {
   tabs: Tab[];
@@ -54,6 +55,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     // Can't close home tab
     if (tabId === 'home') return;
 
+    const closing = tabs.find((t) => t.id === tabId);
     const newTabs = tabs.filter((t) => t.id !== tabId);
 
     // If closing active tab, switch to previous tab or home
@@ -67,6 +69,11 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     } else {
       set({ tabs: newTabs });
     }
+
+    // A background tab's project is already parked: release it now rather
+    // than after the keep-in-memory delay. (Closing the ACTIVE tab parks the
+    // project as its editor unmounts; leaveProject releases it there.)
+    if (closing?.type === 'project' && closing.projectId) releaseParkedSession(closing.projectId);
   },
 
   setActiveTab: (tabId) => {

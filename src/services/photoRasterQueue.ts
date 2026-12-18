@@ -58,8 +58,21 @@ export function cancelRaster(elementId: string): void {
   pending.delete(elementId);
 }
 
-function isInteracting(): boolean {
+/** True while a drag, transform, crop drag or rotation is in flight. */
+export function isCanvasInteracting(): boolean {
   return useGestureStore.getState().activeGesture !== null || Konva.DD.isDragging;
+}
+
+function intersectsStage(rect: { x: number; y: number; width: number; height: number }, stage: Konva.Stage): boolean {
+  return rect.x < stage.width() && rect.y < stage.height() && rect.x + rect.width > 0 && rect.y + rect.height > 0;
+}
+
+/** Whether a registered photo currently overlaps the Stage window. */
+export function isRasterTargetInView(elementId: string): boolean {
+  const node = registry.get(elementId)?.node();
+  const stage = node?.getStage();
+  if (!node || !stage) return false;
+  return intersectsStage(node.getClientRect(), stage);
 }
 
 function schedule(): void {
@@ -68,7 +81,7 @@ function schedule(): void {
 
 function run(): void {
   frame = null;
-  if (isInteracting()) {
+  if (isCanvasInteracting()) {
     schedule();
     return;
   }

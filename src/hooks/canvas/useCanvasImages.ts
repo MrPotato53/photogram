@@ -3,12 +3,19 @@ import { convertFileSrc } from '@tauri-apps/api/core';
 import type { Element } from '../../types';
 import { useProjectStore } from '../../stores/projectStore';
 import { preloadImage, getCachedImage } from '../../utils/imageCache';
+import { createFullResSwapQueue, type FullResSwapQueue } from '../../utils/fullResSwapQueue';
+import { isCanvasInteracting, isRasterTargetInView } from '../../services/photoRasterQueue';
 
 /**
  * Hook for loading and managing images for canvas elements.
  * Uses a module-level image cache so preloads started elsewhere (e.g.
  * media-pool drag start) are reused without reloading. Falls back to
  * the media's thumbnail while the full-size image is still decoding.
+ *
+ * On mount every photo starts from its thumbnail even when the original is
+ * already in memory, and originals are swapped in one per frame after an
+ * off-thread decode (see utils/fullResSwapQueue). Drawing every original in
+ * the mount frame is what made switching back to a project freeze.
  */
 export function useCanvasImages(elements: Element[]) {
   const [loadedImages, setLoadedImages] = useState<Map<string, HTMLImageElement>>(new Map());
@@ -44,12 +51,48 @@ export function useCanvasImages(elements: Element[]) {
   // Tracks which URL each element is currently displaying so we can detect
   // when a swap is needed (thumbnail → full, or media changed)
   const elementSrcRef = useRef<Map<string, string>>(new Map());
+  // The first pass after mount loads a whole project at once; only then do
+  // cached originals wait their turn behind thumbnails. Later passes (a drop,
+  // a paste, a relink) touch one or two photos and stay instant.
+  const isFirstPassRef = useRef(true);
+  const swapQueueRef = useRef<FullResSwapQueue | null>(null);
+  // URL each queued swap was requested for. Compared instead of img.src,
+  // which the browser may normalize differently from convertFileSrc's string.
+  const queuedUrlRef = useRef<Map<string, string>>(new Map());
+
+  const getSwapQueue = (): FullResSwapQueue => {
+    if (!swapQueueRef.current) {
+      swapQueueRef.current = createFullResSwapQueue({
+        apply: (elementId, img) => {
+          // Stale guard: the element may have moved on to another source.
+          const queuedUrl = queuedUrlRef.current.get(elementId);
+          queuedUrlRef.current.delete(elementId);
+          if (!queuedUrl || elementSrcRef.current.get(elementId) !== queuedUrl) return;
+          if (loadedImagesRef.current.get(elementId) === img) return;
+          const next = new Map(loadedImagesRef.current);
+          next.set(elementId, img);
+          loadedImagesRef.current = next;
+          setLoadedImages(next);
+        },
+        isInView: isRasterTargetInView,
+        isBusy: isCanvasInteracting,
+      });
+    }
+    return swapQueueRef.current;
+  };
+
+  useEffect(() => () => {
+    swapQueueRef.current?.dispose();
+    swapQueueRef.current = null;
+  }, []);
 
   useEffect(() => {
     if (imageRelevantKey === lastProcessedKeyRef.current) return;
     lastProcessedKeyRef.current = imageRelevantKey;
 
     const currentImages = loadedImagesRef.current;
+    const isFirstPass = isFirstPassRef.current;
+    isFirstPassRef.current = false;
     const newLoadedImages = new Map<string, HTMLImageElement>();
     const elementTargets = new Map<string, { fullUrl: string; thumbUrl: string | null }>();
 
@@ -74,19 +117,19 @@ export function useCanvasImages(elements: Element[]) {
         continue;
       }
 
-      // Full image in cache — use it instantly
       const cachedFull = getCachedImage(fullUrl);
-      if (cachedFull) {
+      const cachedThumb = thumbUrl ? getCachedImage(thumbUrl) : null;
+
+      // Full image in cache — use it instantly, except on the mount pass
+      // when a thumbnail can stand in (pass 2 queues the original).
+      if (cachedFull && !(isFirstPass && cachedThumb)) {
         newLoadedImages.set(element.id, cachedFull);
         continue;
       }
 
       // Thumbnail as placeholder while full image loads
-      if (thumbUrl) {
-        const cachedThumb = getCachedImage(thumbUrl);
-        if (cachedThumb) {
-          newLoadedImages.set(element.id, cachedThumb);
-        }
+      if (cachedThumb) {
+        newLoadedImages.set(element.id, cachedThumb);
       }
     }
 
@@ -110,19 +153,17 @@ export function useCanvasImages(elements: Element[]) {
       const currentlyShown = loadedImagesRef.current.get(element.id);
       if (currentlyShown && currentlyShown.src === target.fullUrl) continue;
 
-      // Start full-image load in parallel (preloadImage dedupes in-flight requests)
+      // Start full-image load in parallel (preloadImage dedupes in-flight
+      // requests); the swap queue decodes it and applies it in turn.
       preloadImage(target.fullUrl).then((img) => {
         if (!img) return;
         // Stale guard: only apply if the element still needs this URL
         const stillNeeded = elementSrcRef.current.get(element.id) === target.fullUrl;
         if (!stillNeeded) return;
         // Another run may have already applied it
-        const existing = loadedImagesRef.current.get(element.id);
-        if (existing === img) return;
-        const next = new Map(loadedImagesRef.current);
-        next.set(element.id, img);
-        loadedImagesRef.current = next;
-        setLoadedImages(next);
+        if (loadedImagesRef.current.get(element.id) === img) return;
+        queuedUrlRef.current.set(element.id, target.fullUrl);
+        getSwapQueue().enqueue(element.id, img);
       });
 
       elementSrcRef.current.set(element.id, target.fullUrl);
@@ -145,7 +186,11 @@ export function useCanvasImages(elements: Element[]) {
     // Clean up elementSrcRef for removed elements
     const neededIds = new Set(elementTargets.keys());
     for (const id of elementSrcRef.current.keys()) {
-      if (!neededIds.has(id)) elementSrcRef.current.delete(id);
+      if (!neededIds.has(id)) {
+        elementSrcRef.current.delete(id);
+        swapQueueRef.current?.cancel(id);
+        queuedUrlRef.current.delete(id);
+      }
     }
   }, [imageRelevantKey, mediaById]);
 

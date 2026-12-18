@@ -5,7 +5,13 @@ import { useElementStore } from '../stores/elementStore';
 import { useCropStore } from '../stores/cropStore';
 import { seedImageCache } from '../utils/imageCache';
 import { flushPersistProject } from './projectPersistence';
-import { captureProjectImages, parkSession, takeParkedSession } from './projectSessions';
+import {
+  captureProjectImages,
+  parkSession,
+  releaseParkedSession,
+  takeParkedSession,
+} from './projectSessions';
+import { useTabsStore } from '../stores/tabsStore';
 import { flushProjectThumbnail, noteProjectChanged, primeProjectThumbnail } from './projectThumbnail';
 
 /**
@@ -65,6 +71,13 @@ export function leaveProject(projectId: string): void {
     slideIndex: useSlideStore.getState().currentSlideIndex,
     images: captureProjectImages(project),
   });
+
+  // Closing the tab (rather than switching away) means the user is done
+  // with it: don't keep it for the delay.
+  const isTabStillOpen = useTabsStore
+    .getState()
+    .tabs.some((t) => t.type === 'project' && t.projectId === projectId);
+  if (!isTabStillOpen) releaseParkedSession(projectId);
 
   useHistoryStore.getState().clear();
   useElementStore.getState().selectElement(null);

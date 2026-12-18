@@ -15,7 +15,7 @@ import { evictImages, getCachedImage } from '../utils/imageCache';
  * project here, and it's only released once:
  *
  *   • the configurable delay (Preferences → "Keep projects in memory") has
- *     passed since the user last left it, AND
+ *     passed since the user last left it, or its tab was closed, AND
  *   • nothing is still working on it (an export, a thumbnail save).
  *
  * Work in progress takes a "hold" on the project. A project whose delay ran
@@ -119,6 +119,18 @@ export function updateParkedProjects(update: (project: Project) => Project): voi
       entry.session = { ...entry.session, project: next };
     }
   }
+}
+
+/**
+ * The project's tab was closed: release it now instead of after the delay.
+ * Like the delay running out, so work still holding it (an export, a
+ * thumbnail save) finishes first and the project unloads on release.
+ */
+export function releaseParkedSession(projectId: string): void {
+  const entry = parked.get(projectId);
+  if (!entry) return;
+  if (entry.timer) clearTimeout(entry.timer);
+  expire(projectId);
 }
 
 /** Drop a parked project right away (e.g. it was deleted). */
