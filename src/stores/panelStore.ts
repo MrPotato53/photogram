@@ -1,4 +1,7 @@
 import { create } from 'zustand';
+import { MEDIA_POOL_ZOOM_LIMITS } from '../constants/zoomLimits';
+import { PANEL_LAYOUT_KEY, readStoredJson, writeStoredJson } from '../services/viewStorage';
+import { sanitizePanelLayout, type PanelPosition, type SavedPanelLayout } from '../utils/viewMemory';
 
 export type PanelId = 'mediaPool' | 'layers' | 'templates' | 'slides' | 'editBar';
 
@@ -11,6 +14,8 @@ interface PanelState {
   height: number;
   // Docked width (docked panels are always full sidebar height).
   dockedWidth: number;
+  // Where the floating form was last left; null = its default spot.
+  position: PanelPosition | null;
 }
 
 interface PanelStoreState {
@@ -29,6 +34,7 @@ interface PanelStoreState {
 
   togglePanel: (panelId: PanelId) => void;
   setPanelSize: (panelId: PanelId, size: { width?: number; height?: number }) => void;
+  setPanelPosition: (panelId: PanelId, position: PanelPosition) => void;
   setDockedWidth: (panelId: PanelId, width: number) => void;
   resetDockedSize: (panelId: PanelId) => void;
   closePanel: (panelId: PanelId) => void;
@@ -40,19 +46,40 @@ interface PanelStoreState {
 }
 
 const defaultPanelState: Record<PanelId, PanelState> = {
-  mediaPool: { isOpen: true, width: 280, height: 200, dockedWidth: 280 },
-  layers: { isOpen: false, width: 250, height: 300, dockedWidth: 250 },
-  templates: { isOpen: false, width: 280, height: 400, dockedWidth: 280 },
-  slides: { isOpen: false, width: 0, height: 120, dockedWidth: 0 },
-  editBar: { isOpen: true, width: 0, height: 44, dockedWidth: 0 },
+  mediaPool: { isOpen: true, width: 280, height: 200, dockedWidth: 280, position: null },
+  layers: { isOpen: false, width: 250, height: 300, dockedWidth: 250, position: null },
+  templates: { isOpen: false, width: 280, height: 400, dockedWidth: 280, position: null },
+  slides: { isOpen: false, width: 0, height: 120, dockedWidth: 0, position: null },
+  editBar: { isOpen: true, width: 0, height: 44, dockedWidth: 0, position: null },
 };
 
-export const usePanelStore = create<PanelStoreState>((set) => ({
-  panels: { ...defaultPanelState },
+const DEFAULT_LAYOUT: SavedPanelLayout = {
+  panels: defaultPanelState,
   mediaPoolDocked: true,
   layersDocked: true,
   mediaPoolZoom: 1,
   mediaPoolNativeAspect: false,
+};
+
+// The panel layout is app-wide and remembered across runs: it describes how
+// the user likes to work, so every project (new ones too) opens with it.
+// Per-project "where I was" (zoom, scroll, slide) lives in viewStorage.
+const savedLayout = sanitizePanelLayout(readStoredJson(PANEL_LAYOUT_KEY), DEFAULT_LAYOUT, {
+  mediaPoolZoom: MEDIA_POOL_ZOOM_LIMITS,
+});
+
+function layoutOf(state: PanelStoreState): SavedPanelLayout {
+  return {
+    panels: state.panels,
+    mediaPoolDocked: state.mediaPoolDocked,
+    layersDocked: state.layersDocked,
+    mediaPoolZoom: state.mediaPoolZoom,
+    mediaPoolNativeAspect: state.mediaPoolNativeAspect,
+  };
+}
+
+export const usePanelStore = create<PanelStoreState>((set) => ({
+  ...savedLayout,
   templatePickerOpen: false,
 
   togglePanel: (panelId: PanelId) => {
@@ -78,6 +105,16 @@ export const usePanelStore = create<PanelStoreState>((set) => ({
         },
       },
     }));
+  },
+
+  setPanelPosition: (panelId: PanelId, position: PanelPosition) => {
+    set((state) => {
+      const current = state.panels[panelId].position;
+      if (current && current.x === position.x && current.y === position.y) return state;
+      return {
+        panels: { ...state.panels, [panelId]: { ...state.panels[panelId], position } },
+      };
+    });
   },
 
   setDockedWidth: (panelId: PanelId, width: number) => {
@@ -133,3 +170,29 @@ export const usePanelStore = create<PanelStoreState>((set) => ({
     set({ templatePickerOpen: open });
   },
 }));
+
+// Save the layout a moment after it settles (a resize or zoom burst is one
+// write). Only the remembered fields count: opening the template picker
+// doesn't trigger a save.
+const LAYOUT_SAVE_DELAY_MS = 300;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function saveLayoutNow(): void {
+  if (saveTimer !== null) clearTimeout(saveTimer);
+  saveTimer = null;
+  writeStoredJson(PANEL_LAYOUT_KEY, layoutOf(usePanelStore.getState()));
+}
+
+usePanelStore.subscribe((state, prev) => {
+  const next = layoutOf(state);
+  const before = layoutOf(prev);
+  const changed = (Object.keys(next) as (keyof SavedPanelLayout)[]).some((k) => next[k] !== before[k]);
+  if (!changed) return;
+  if (saveTimer !== null) clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveLayoutNow, LAYOUT_SAVE_DELAY_MS);
+});
+
+// Quitting inside the delay must not lose the last change.
+window.addEventListener('pagehide', () => {
+  if (saveTimer !== null) saveLayoutNow();
+});

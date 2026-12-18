@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { pruneProjectViewsOnce } from '../services/viewStorage';
 import type { AspectRatio, Project, ProjectSummary, Template } from '../types';
 import {
   getAllProjects,
@@ -74,6 +75,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
     try {
       const projects = await getAllProjects();
       set({ projects, isLoading: false });
+      pruneProjectViewsOnce(projects.map((p) => p.id));
     } catch (error) {
       console.error('Failed to load projects:', error);
       set({ error: String(error), isLoading: false });

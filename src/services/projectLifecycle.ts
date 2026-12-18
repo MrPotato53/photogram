@@ -12,6 +12,7 @@ import {
   takeParkedSession,
 } from './projectSessions';
 import { useTabsStore } from '../stores/tabsStore';
+import { loadProjectView } from './viewStorage';
 import { flushProjectThumbnail, noteProjectChanged, primeProjectThumbnail } from './projectThumbnail';
 
 /**
@@ -37,10 +38,19 @@ export async function openProject(projectId: string): Promise<void> {
     return;
   }
 
-  useSlideStore.setState({ currentSlideIndex: 0 });
+  // Open on the slide the user was last on (set before the project lands so
+  // the canvas's first pass already has it); clamped once the slide count is
+  // known.
+  const remembered = loadProjectView(projectId);
+  useSlideStore.setState({ currentSlideIndex: remembered?.slideIndex ?? 0 });
   await useProjectStore.getState().loadProject(projectId);
   const loaded = useProjectStore.getState().project;
-  if (loaded?.id === projectId) primeProjectThumbnail(loaded);
+  if (loaded?.id !== projectId) return;
+  const lastSlide = Math.max(0, loaded.slides.length - 1);
+  if (useSlideStore.getState().currentSlideIndex > lastSlide) {
+    useSlideStore.setState({ currentSlideIndex: lastSlide });
+  }
+  primeProjectThumbnail(loaded);
 }
 
 /**

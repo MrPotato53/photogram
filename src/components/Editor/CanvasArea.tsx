@@ -62,6 +62,7 @@ import { useCanvasZoom, useCanvasFileDrop, useCanvasImages, useCanvasMediaDrop, 
 import { findPlaceholderAt, type ReplaceTarget } from '../../hooks/canvas/useCanvasFillMode';
 import { useCanvasKeyboard } from '../../hooks/canvas/useCanvasKeyboard';
 import { useCanvasViewport } from '../../hooks/canvas/useCanvasViewport';
+import { useProjectViewMemory, useRememberedView } from '../../hooks/canvas/useProjectViewMemory';
 import { useAdaptiveRaster } from '../../hooks/canvas/useAdaptiveRaster';
 import { getDesignPointer } from '../../utils/canvasViewport';
 import { useCanvasAutoScroll } from '../../hooks/canvas/useCanvasAutoScroll';
@@ -217,10 +218,22 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   // Filled in by useCanvasViewport (declared later, next to the Stage
   // geometry) so zoom can re-fit the Stage in the same frame it scrolls.
   const viewportSyncRef = useRef<(() => void) | null>(null);
+  // Per-project memory of zoom/scroll/slide (useProjectViewMemory).
+  const projectId = project?.id ?? '';
+  const rememberedView = useRememberedView(projectId);
   const { zoomLevel, zoomIn, zoomOut, resetZoom } = useCanvasZoom({
     scrollContainerRef,
     stageContainerRef,
     viewportSyncRef,
+    initialZoom: rememberedView?.zoom,
+  });
+  useProjectViewMemory({
+    projectId,
+    remembered: rememberedView,
+    scrollContainerRef,
+    viewportSyncRef,
+    zoomLevel,
+    canvasHeight: canvasSize.height,
   });
 
   // Live photo-raster policy, read by every photo at cache time and by the

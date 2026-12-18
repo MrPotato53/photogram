@@ -10,13 +10,14 @@
     "tauri": "tauri",
     "validate:geometry": "node scripts/validate-geometry.mjs",
     "validate:undo": "node scripts/validate-undo.mjs",
-    "check": "tsc --noEmit && node scripts/validate-geometry.mjs && node scripts/validate-undo.mjs && node scripts/validate-viewport.mjs && node scripts/validate-loading.mjs && node scripts/validate-color.mjs && node scripts/validate-transform.mjs && node scripts/validate-defaults.mjs && node scripts/validate-search.mjs",
+    "check": "tsc --noEmit && node scripts/validate-geometry.mjs && node scripts/validate-undo.mjs && node scripts/validate-viewport.mjs && node scripts/validate-loading.mjs && node scripts/validate-color.mjs && node scripts/validate-transform.mjs && node scripts/validate-defaults.mjs && node scripts/validate-search.mjs && node scripts/validate-view-memory.mjs",
     "validate:viewport": "node scripts/validate-viewport.mjs",
     "validate:loading": "node scripts/validate-loading.mjs",
     "validate:color": "node scripts/validate-color.mjs",
     "validate:transform": "node scripts/validate-transform.mjs",
     "validate:defaults": "node scripts/validate-defaults.mjs",
-    "validate:search": "node scripts/validate-search.mjs"
+    "validate:search": "node scripts/validate-search.mjs",
+    "validate:view-memory": "node scripts/validate-view-memory.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.1.1",

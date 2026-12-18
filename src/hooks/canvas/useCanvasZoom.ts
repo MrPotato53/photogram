@@ -1,11 +1,12 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { MutableRefObject, RefObject } from 'react';
 import { flushSync } from 'react-dom';
+import { CANVAS_ZOOM_LIMITS } from '../../constants/zoomLimits';
 
-const MIN_ZOOM = 0.25;
+const MIN_ZOOM = CANVAS_ZOOM_LIMITS.min;
 // The Konva Stage is viewport-sized (useCanvasViewport), so redraw cost no
 // longer grows with zoom and the old 150% performance cap is gone.
-const MAX_ZOOM = 4;
+const MAX_ZOOM = CANVAS_ZOOM_LIMITS.max;
 const ZOOM_STEP = 0.1;
 // Button / keyboard steps widen above this so 100%→400% isn't 30 presses.
 const COARSE_ZOOM_THRESHOLD = 1.5;
@@ -21,6 +22,8 @@ interface UseCanvasZoomOptions {
   stageContainerRef: RefObject<HTMLDivElement>;
   /** Re-fits the viewport-sized Stage after a programmatic scroll. */
   viewportSyncRef: MutableRefObject<(() => void) | null>;
+  /** Zoom to open at (the project's remembered view); 100% if absent. */
+  initialZoom?: number;
 }
 
 function clampZoom(z: number): number {
@@ -40,8 +43,9 @@ export function useCanvasZoom({
   scrollContainerRef,
   stageContainerRef,
   viewportSyncRef,
+  initialZoom = 1,
 }: UseCanvasZoomOptions) {
-  const [zoomLevel, setZoomLevel] = useState(1);
+  const [zoomLevel, setZoomLevel] = useState(() => clampZoom(initialZoom));
   // Zoom the DOM is currently rendered at (anchor maths must use this).
   const renderedZoomRef = useRef(zoomLevel);
   renderedZoomRef.current = zoomLevel;

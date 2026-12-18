@@ -2,6 +2,10 @@ import { useState, useRef, useCallback, useEffect, type ReactNode } from 'react'
 import clsx from 'clsx';
 import { usePanelStore, type PanelId } from '../../stores/panelStore';
 import { useMediaStore } from '../../stores/mediaStore';
+import { keepPanelReachable } from '../../utils/viewMemory';
+
+// A restored panel keeps at least this much on screen to grab it by.
+const PANEL_GRAB_MARGIN = 80;
 
 interface FloatingPanelProps {
   title: string;
@@ -25,6 +29,7 @@ export function FloatingPanel({
   const panelWidth = usePanelStore((s) => s.panels[panelId].width);
   const panelHeight = usePanelStore((s) => s.panels[panelId].height);
   const setPanelSize = usePanelStore((s) => s.setPanelSize);
+  const setPanelPosition = usePanelStore((s) => s.setPanelPosition);
   const closePanel = usePanelStore((s) => s.closePanel);
   const draggingMediaId = useMediaStore((s) => s.draggingMediaId);
 
@@ -36,9 +41,22 @@ export function FloatingPanel({
     }
   };
 
-  const [position, setPosition] = useState(defaultPosition);
+  // Opens where it was last left (remembered app-wide), else its default.
+  const [position, setPosition] = useState(() =>
+    keepPanelReachable(
+      usePanelStore.getState().panels[panelId].position ?? defaultPosition,
+      { width: window.innerWidth, height: window.innerHeight },
+      PANEL_GRAB_MARGIN
+    )
+  );
   const [isDragging, setIsDragging] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
+
+  // Remember the spot once a move or resize ends (not on every frame).
+  useEffect(() => {
+    if (isDragging || isResizing) return;
+    setPanelPosition(panelId, position);
+  }, [isDragging, isResizing, position, panelId, setPanelPosition]);
   const [resizeDirection, setResizeDirection] = useState<string | null>(null);
 
   // Local size state for smooth resize (avoids store updates on every frame)

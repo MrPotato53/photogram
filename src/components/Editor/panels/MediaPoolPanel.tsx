@@ -14,10 +14,11 @@ import { updateDragPreviewPosition } from '../DragPreview';
 import { preloadImage } from '../../../utils/imageCache';
 import { MEDIA_DROPZONE_ATTR, isPointerOverMediaPool } from '../../../utils/dropZones';
 import { preserveLiveThumbnails } from '../../../utils/projectMerge';
+import { MEDIA_POOL_ZOOM_LIMITS } from '../../../constants/zoomLimits';
 
 // Zoom settings
-const MIN_ZOOM = 0.5;
-const MAX_ZOOM = 5;
+const MIN_ZOOM = MEDIA_POOL_ZOOM_LIMITS.min;
+const MAX_ZOOM = MEDIA_POOL_ZOOM_LIMITS.max;
 const ZOOM_STEP = 0.25;
 const BASE_THUMBNAIL_SIZE = 80; // Base size in pixels at 100% zoom
 
