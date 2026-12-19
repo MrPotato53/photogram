@@ -85,20 +85,27 @@ export function MediaPreviewModal({
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
+      // Claim these keys (even at either end of the list) so the canvas
+      // behind the modal doesn't also nudge or deselect.
       if (e.key === 'Escape') {
+        e.preventDefault();
         onClose();
-      } else if (e.key === 'ArrowLeft' && hasPrev) {
-        onNavigate(currentIndex - 1);
-      } else if (e.key === 'ArrowRight' && hasNext) {
-        onNavigate(currentIndex + 1);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (hasPrev) onNavigate(currentIndex - 1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        if (hasNext) onNavigate(currentIndex + 1);
       }
     },
     [onClose, onNavigate, currentIndex, hasPrev, hasNext]
   );
 
   useEffect(() => {
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    // Capture phase: runs before the canvas's window (bubble) listeners,
+    // whose registration order is not stable, so preventDefault is seen.
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [handleKeyDown]);
 
   const handleBackdropClick = (e: React.MouseEvent) => {
@@ -109,7 +116,7 @@ export function MediaPreviewModal({
 
   return (
     <div
-      className="fixed inset-0 z-[200] flex items-center justify-center bg-black/90"
+      className="fixed inset-0 z-[200] flex items-center justify-center bg-theme-overlay/90"
       onClick={handleBackdropClick}
     >
       {/* Close button */}

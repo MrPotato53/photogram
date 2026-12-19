@@ -11,7 +11,7 @@ export function NewProjectCard({ onClick }: NewProjectCardProps) {
       className={clsx(
         'relative flex flex-col rounded-lg overflow-hidden',
         'bg-theme-bg-secondary border border-dashed border-theme-border',
-        'hover:border-blue-500 group',
+        'hover:border-theme-accent group',
         'transition-all duration-150 cursor-pointer'
       )}
     >
@@ -23,7 +23,7 @@ export function NewProjectCard({ onClick }: NewProjectCardProps) {
       </div>
       {/* Centered content overlay */}
       <div className="absolute inset-0 flex items-center justify-center">
-        <div className="flex flex-col items-center text-theme-text-muted group-hover:text-blue-500 transition-colors">
+        <div className="flex flex-col items-center text-theme-text-muted group-hover:text-theme-accent-text transition-colors">
           <svg
             className="w-8 h-8 mb-1"
             fill="none"

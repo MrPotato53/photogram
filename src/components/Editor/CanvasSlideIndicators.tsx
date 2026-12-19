@@ -34,8 +34,8 @@ export function CanvasSlideIndicators({
           <div
             className={`flex items-center gap-0.5 text-xs px-2 py-0.5 rounded transition-colors cursor-pointer ${
               index === currentSlideIndex
-                ? 'bg-blue-500 text-white'
-                : 'bg-gray-600 text-gray-300 hover:bg-gray-500'
+                ? 'bg-theme-accent text-theme-on-accent'
+                : 'bg-hud-hover text-hud-text hover:bg-hud-active'
             }`}
             onClick={() => onSlideClick(index)}
           >

@@ -101,6 +101,8 @@ export function DockedLayersPanel({ children }: DockedLayersPanelProps) {
           <button
             className="p-0.5 text-theme-text-muted hover:text-theme-text hover:bg-theme-bg rounded transition-colors"
             onClick={() => closePanel('layers')}
+            aria-label="Close Layers"
+            title="Close"
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -114,7 +116,7 @@ export function DockedLayersPanel({ children }: DockedLayersPanelProps) {
 
       {/* Left edge resize handle */}
       <div
-        className="absolute left-0 top-0 w-1.5 h-full cursor-ew-resize hover:bg-blue-500/30 transition-colors z-10"
+        className="absolute left-0 top-0 w-1.5 h-full cursor-ew-resize hover:bg-theme-accent/30 transition-colors z-10"
         onMouseDown={handleResizeStart}
       />
     </div>

@@ -289,6 +289,8 @@ export function FloatingPanel({
           <button
             className="p-0.5 text-theme-text-muted hover:text-theme-text hover:bg-theme-bg rounded transition-colors"
             onClick={() => closePanel(panelId)}
+            aria-label="Close panel"
+            title="Close panel"
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />

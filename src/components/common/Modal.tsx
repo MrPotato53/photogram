@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
 import clsx from 'clsx';
 
 interface ModalProps {
@@ -11,10 +11,14 @@ interface ModalProps {
 
 export function Modal({ isOpen, onClose, title, children, size = 'md' }: ModalProps) {
   const overlayRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
 
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key !== 'Escape') return;
+      // Claim the key so the canvas behind doesn't also deselect / cancel.
+      e.preventDefault();
+      onClose();
     };
 
     if (isOpen) {
@@ -38,11 +42,14 @@ export function Modal({ isOpen, onClose, title, children, size = 'md' }: ModalPr
     <div
       ref={overlayRef}
       onClick={handleOverlayClick}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-theme-overlay/50"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
         className={clsx(
-          'relative bg-theme-bg-secondary rounded-lg shadow-lg border border-theme-border',
+          'relative bg-theme-bg-elevated rounded-lg shadow-lg border border-theme-border',
           'animate-in fade-in zoom-in-95 duration-200 mx-4',
           {
             'w-full max-w-sm': size === 'sm',
@@ -52,9 +59,11 @@ export function Modal({ isOpen, onClose, title, children, size = 'md' }: ModalPr
         )}
       >
         <div className="flex items-center justify-between px-5 py-3 border-b border-theme-border">
-          <h2 className="text-base font-semibold text-theme-text">{title}</h2>
+          <h2 id={titleId} className="text-base font-semibold text-theme-text">{title}</h2>
           <button
             onClick={onClose}
+            aria-label="Close"
+            title="Close (Esc)"
             className="p-1 text-theme-text-muted hover:text-theme-text hover:bg-theme-bg-tertiary rounded transition-colors"
           >
             <svg

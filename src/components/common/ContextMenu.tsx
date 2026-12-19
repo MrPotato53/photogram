@@ -19,7 +19,11 @@ export function ContextMenu({ isOpen, onClose, position, children }: ContextMenu
     };
 
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        // Claim the key so the canvas doesn't also deselect behind the menu.
+        e.preventDefault();
+        onClose();
+      }
     };
 
     if (isOpen) {
@@ -68,7 +72,7 @@ export function ContextMenu({ isOpen, onClose, position, children }: ContextMenu
       ref={menuRef}
       className={clsx(
         'fixed z-50 py-1 min-w-[180px] max-w-[280px] w-fit',
-        'bg-theme-bg-secondary border border-theme-border rounded-md shadow-lg',
+        'bg-theme-bg-elevated border border-theme-border rounded-md shadow-lg',
         'animate-in fade-in zoom-in-95 duration-100'
       )}
       style={{ left: position.x, top: position.y }}
@@ -93,7 +97,7 @@ export function ContextMenuItem({ onClick, danger, shortcut, children }: Context
       className={clsx(
         'w-full flex items-center justify-between gap-6 px-2.5 py-1.5 text-left text-sm transition-colors whitespace-nowrap',
         danger
-          ? 'text-red-500 hover:bg-red-500/10'
+          ? 'text-theme-danger hover:bg-theme-danger/10'
           : 'text-theme-text hover:bg-theme-bg-tertiary'
       )}
     >

@@ -90,10 +90,12 @@ export function ProjectCard({ project, onOpen, onRename, onDelete }: ProjectCard
           {/* Menu button - visible on hover */}
           <button
             onClick={handleMenuClick}
+            aria-label="Project options"
+            title="Options"
             className={clsx(
               'absolute top-2 right-2 p-1 rounded',
               'bg-black/40 text-white/80',
-              'opacity-0 group-hover:opacity-100',
+              'opacity-0 group-hover:opacity-100 focus-visible:opacity-100',
               'hover:bg-black/60 hover:text-white',
               'transition-all duration-150'
             )}

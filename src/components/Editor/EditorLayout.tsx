@@ -72,6 +72,19 @@ export function EditorLayout({ projectId }: EditorLayoutProps) {
   const renderSlideThumbnailRef = useRef<((slideIndex: number) => string | null) | null>(null);
   const renderSlideForPreviewRef = useRef<((slideIndex: number, targetWidth: number) => string | null) | null>(null);
   const canvasContainerRef = useRef<HTMLDivElement>(null);
+  // Stable wrappers over the refs. Both modals list these as effect deps, so
+  // a fresh inline arrow per EditorLayout render (any project change, e.g. a
+  // background thumbnails-ready merge) re-rendered every export thumbnail and
+  // reset the preview carousel to slide 1.
+  const renderSlideThumbnail = useCallback(
+    (slideIndex: number) => renderSlideThumbnailRef.current?.(slideIndex) ?? null,
+    []
+  );
+  const renderSlideForPreview = useCallback(
+    (slideIndex: number, targetWidth: number) =>
+      renderSlideForPreviewRef.current?.(slideIndex, targetWidth) ?? null,
+    []
+  );
 
   // Layout effect so a project parked in memory is restored BEFORE the first
   // paint — no "Loading project…" flash when switching back to it. The
@@ -133,7 +146,7 @@ export function EditorLayout({ projectId }: EditorLayoutProps) {
   if (error) {
     return (
       <div className="h-full flex items-center justify-center bg-theme-bg">
-        <div className="text-red-500">Failed to load project: {error}</div>
+        <div className="text-theme-danger">Failed to load project: {error}</div>
       </div>
     );
   }
@@ -143,7 +156,7 @@ export function EditorLayout({ projectId }: EditorLayoutProps) {
   if (isLoading || !project || project.id !== projectId) {
     return (
       <div className="h-full flex items-center justify-center bg-theme-bg">
-        <div className="text-theme-text-muted">Loading project...</div>
+        <div className="text-theme-text-muted">Loading project…</div>
       </div>
     );
   }
@@ -233,12 +246,12 @@ export function EditorLayout({ projectId }: EditorLayoutProps) {
         </div>
 
         {/* Bottom info bar - below slides panel */}
-        <div className="flex-shrink-0 flex items-center justify-center gap-4 py-1.5 bg-gray-800/50 border-t border-theme-border">
-          <span className="text-white text-xs">
+        <div className="flex-shrink-0 flex items-center justify-center gap-4 py-1.5 bg-theme-bg-secondary border-t border-theme-border">
+          <span className="text-theme-text-secondary text-xs">
             {project.aspectRatio.name}
           </span>
-          <span className="text-gray-500">•</span>
-          <span className="text-white text-xs">
+          <span className="text-theme-text-muted">•</span>
+          <span className="text-theme-text-secondary text-xs">
             Slide {currentSlideIndex + 1} of {project.slides.length}
           </span>
         </div>
@@ -253,7 +266,7 @@ export function EditorLayout({ projectId }: EditorLayoutProps) {
         onClose={closePreview}
         aspectRatio={project.aspectRatio}
         numSlides={project.slides.length}
-        renderSlideForPreview={(slideIndex, targetWidth) => renderSlideForPreviewRef.current?.(slideIndex, targetWidth) ?? null}
+        renderSlideForPreview={renderSlideForPreview}
       />
 
       {/* Export modal — gated on isOpen to avoid calling renderSlideThumbnail
@@ -267,7 +280,7 @@ export function EditorLayout({ projectId }: EditorLayoutProps) {
           aspectRatio={project.aspectRatio}
           numSlides={project.slides.length}
           onExport={handleExport}
-          renderSlideThumbnail={(slideIndex) => renderSlideThumbnailRef.current?.(slideIndex) ?? null}
+          renderSlideThumbnail={renderSlideThumbnail}
         />
       )}
 

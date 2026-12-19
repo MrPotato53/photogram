@@ -204,7 +204,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     className={`
                       relative flex-shrink-0 cursor-pointer rounded overflow-hidden
                       transition-all duration-150
-                      ${isSelected ? 'ring-2 ring-blue-500 ring-offset-2 ring-offset-theme-bg' : 'ring-1 ring-theme-border hover:ring-theme-border-hover'}
+                      ${isSelected ? 'ring-2 ring-theme-accent ring-offset-2 ring-offset-theme-bg' : 'ring-1 ring-theme-border hover:ring-theme-border-hover'}
                     `}
                     style={{ width: '120px' }}
                   >
@@ -238,14 +238,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                       }}
                       className={`absolute top-1 left-1 w-5 h-5 rounded shadow-lg flex items-center justify-center cursor-pointer transition-colors ${
                         isSelected
-                          ? 'bg-blue-500 border-2 border-blue-500'
+                          ? 'bg-theme-accent border-2 border-theme-accent'
                           : 'bg-white/90 border-2 border-white'
                       }`}
                     >
                       {isSelected && (
                         <svg
                           viewBox="0 0 16 16"
-                          className="w-3.5 h-3.5 text-white"
+                          className="w-3.5 h-3.5 text-theme-on-accent"
                           fill="none"
                           stroke="currentColor"
                           strokeWidth="3"
@@ -281,7 +281,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 value="png"
                 checked={format === 'png'}
                 onChange={() => setFormat('png')}
-                className="w-4 h-4 text-blue-500 focus:ring-blue-500 focus:ring-offset-0"
+                className="w-4 h-4 text-theme-accent focus:ring-theme-focus focus:ring-offset-0"
               />
               <span className="text-sm text-theme-text">PNG (lossless)</span>
             </label>
@@ -292,7 +292,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 value="jpeg"
                 checked={format === 'jpeg'}
                 onChange={() => setFormat('jpeg')}
-                className="w-4 h-4 text-blue-500 focus:ring-blue-500 focus:ring-offset-0"
+                className="w-4 h-4 text-theme-accent focus:ring-theme-focus focus:ring-offset-0"
               />
               <span className="text-sm text-theme-text">JPEG</span>
             </label>
@@ -312,7 +312,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               step="5"
               value={quality}
               onChange={(e) => setQuality(parseInt(e.target.value))}
-              className="w-full h-2 bg-theme-bg-tertiary rounded-lg appearance-none cursor-pointer accent-blue-500"
+              className="w-full h-2 bg-theme-bg-tertiary rounded-lg appearance-none cursor-pointer accent-theme-accent"
             />
           </div>
         )}
@@ -329,7 +329,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <button
                 type="button"
                 onClick={() => void setDefaultExportResolution(resolutionKey)}
-                className="text-xs px-2 py-0.5 rounded border border-blue-500/50 text-blue-400 hover:bg-blue-500/10 transition-colors"
+                className="text-xs px-2 py-0.5 rounded border border-theme-accent/50 text-theme-accent-text hover:bg-theme-accent/10 transition-colors"
                 title="Remember this choice for future exports"
               >
                 Use as default
@@ -348,14 +348,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     value={option.key}
                     checked={isSelected}
                     onChange={() => setResolutionKey(option.key)}
-                    className="w-4 h-4 mt-0.5 text-blue-500 focus:ring-blue-500 focus:ring-offset-0"
+                    className="w-4 h-4 mt-0.5 text-theme-accent focus:ring-theme-focus focus:ring-offset-0"
                   />
                   <div className="flex-1">
                     <div className="text-sm text-theme-text">
                       {option.label}{' '}
                       <span className="text-theme-text-muted">({option.description})</span>
                       {isUserDefault && (
-                        <span className="ml-1 text-[10px] uppercase tracking-wide text-blue-400">
+                        <span className="ml-1 text-[11px] uppercase tracking-wide text-theme-accent-text">
                           default
                         </span>
                       )}
@@ -380,7 +380,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               {outputFolder || 'No folder selected'}
             </div>
             <Button variant="secondary" onClick={handleChooseFolder}>
-              Choose...
+              Choose…
             </Button>
           </div>
         </div>

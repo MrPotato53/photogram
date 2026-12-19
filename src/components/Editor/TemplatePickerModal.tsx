@@ -1,11 +1,15 @@
-import { useEffect, useRef, useState, Fragment } from 'react';
-import { Stage, Layer, Rect } from 'react-konva';
-import { getScaledBorderRect } from '../../utils/photoBorder';
-import { getTemplateBackground } from '../../utils/slideBackground';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Template, AspectRatio } from '../../types';
 import { useTemplatesStore } from '../../stores/templatesStore';
+import { usePreferencesStore } from '../../stores/preferencesStore';
+import { isDefaultTemplate } from '../../utils/projectDefaults';
+import { StarIcon } from '../common/icons';
 import { TemplatesManagementModal } from './TemplatesManagementModal';
-import { DESIGN_HEIGHT } from '../../utils/designConstants';
+import {
+  DEFAULT_TEMPLATE_TITLE,
+  TemplateThumbnail,
+  TEMPLATES_EMPTY_HINT,
+} from './TemplateThumbnail';
 
 const PREVIEW_HEIGHT = 100;
 
@@ -16,54 +20,39 @@ interface TemplatePickerModalProps {
   aspectRatio: AspectRatio;
 }
 
-function TemplatePreview({
-  template,
-  onClick,
-}: {
+interface TemplatePreviewProps {
   template: Template;
+  isDefault: boolean;
   onClick: () => void;
-}) {
-  const previewWidth = (PREVIEW_HEIGHT * template.aspectRatio.width) / template.aspectRatio.height;
-  const scale = PREVIEW_HEIGHT / DESIGN_HEIGHT;
+  onToggleDefault: () => void;
+}
 
+function TemplatePreview({ template, isDefault, onClick, onToggleDefault }: TemplatePreviewProps) {
   return (
-    <button
-      onClick={onClick}
-      className="flex flex-col items-center gap-2 p-2 rounded-lg hover:bg-gray-700 transition-colors"
-    >
-      <div
-        className="rounded overflow-hidden ring-1 ring-gray-600"
-        style={{ width: previewWidth, height: PREVIEW_HEIGHT }}
+    <div className="group relative">
+      <button
+        onClick={onClick}
+        className="w-full flex flex-col items-center gap-2 p-2 rounded-lg hover:bg-theme-bg-tertiary transition-colors"
+        title={`Add slide with: ${template.name}`}
       >
-        <Stage width={previewWidth} height={PREVIEW_HEIGHT}>
-          <Layer>
-            {/* Slide background */}
-            <Rect x={0} y={0} width={previewWidth} height={PREVIEW_HEIGHT} fill={getTemplateBackground(template)} />
-
-            {/* Render placeholder frames */}
-            {template.elements.map((element) => {
-              const border = getScaledBorderRect(element, scale);
-              return (
-                <Fragment key={element.id}>
-                  {border && <Rect {...border} listening={false} />}
-                  <Rect
-                    x={element.x * scale}
-                    y={element.y * scale}
-                    width={element.width * scale}
-                    height={element.height * scale}
-                    rotation={element.rotation}
-                    fill="#e5e7eb"
-                    stroke="#d1d5db"
-                    strokeWidth={1}
-                  />
-                </Fragment>
-              );
-            })}
-          </Layer>
-        </Stage>
-      </div>
-      <span className="text-xs text-gray-300 truncate max-w-[120px]">{template.name}</span>
-    </button>
+        {/* The star toggle below stands in for the thumbnail's own badge. */}
+        <TemplateThumbnail template={template} height={PREVIEW_HEIGHT} className="ring-1 ring-theme-border" />
+        <span className="text-xs text-theme-text-secondary truncate max-w-[120px]">{template.name}</span>
+      </button>
+      {/* Same star toggle as the management cards */}
+      <button
+        type="button"
+        title={isDefault ? `${DEFAULT_TEMPLATE_TITLE} (click to stop)` : 'Use for new projects'}
+        aria-label={isDefault ? `Stop using ${template.name} for new projects` : `Use ${template.name} for new projects`}
+        aria-pressed={isDefault}
+        onClick={onToggleDefault}
+        className={`absolute top-3 left-3 z-10 p-0.5 rounded bg-hud-bg/60 hover:bg-hud-bg/80 transition-opacity ${
+          isDefault ? 'text-amber-400' : 'text-hud-text hover:text-amber-400 opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+        }`}
+      >
+        <StarIcon filled={isDefault} className="w-3 h-3" />
+      </button>
+    </div>
   );
 }
 
@@ -74,10 +63,23 @@ export function TemplatePickerModal({
   aspectRatio,
 }: TemplatePickerModalProps) {
   const modalRef = useRef<HTMLDivElement>(null);
-  const { getTemplatesForAspectRatio } = useTemplatesStore();
+  // Same list and order as the Templates panel and management modal.
+  const templates = useTemplatesStore((s) => s.templates);
+  const getTemplatesForAspectRatio = useTemplatesStore((s) => s.getTemplatesForAspectRatio);
+  const templateDefaults = usePreferencesStore((s) => s.preferences.defaultTemplateByRatio);
+  const setDefaultTemplate = usePreferencesStore((s) => s.setDefaultTemplate);
   const [isManagementOpen, setIsManagementOpen] = useState(false);
 
-  const matchingTemplates = getTemplatesForAspectRatio(aspectRatio);
+  // `templates` is a dep so the list follows store changes.
+  const matchingTemplates = useMemo(
+    () => getTemplatesForAspectRatio(aspectRatio),
+    [templates, aspectRatio, getTemplatesForAspectRatio]
+  );
+
+  const toggleDefault = (template: Template) => {
+    const isDefault = isDefaultTemplate(templateDefaults, template);
+    void setDefaultTemplate(template.aspectRatio, isDefault ? null : template.id);
+  };
 
   // Close on Escape key
   useEffect(() => {
@@ -85,12 +87,15 @@ export function TemplatePickerModal({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // Claim it (capture phase, ahead of the canvas's window listeners)
+        // so closing the picker doesn't also deselect / cancel a crop.
+        e.preventDefault();
         onClose();
       }
     };
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [isOpen, isManagementOpen, onClose]);
 
   // Close on click outside
@@ -118,17 +123,19 @@ export function TemplatePickerModal({
 
   return (
     <>
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-theme-overlay/50">
         <div
           ref={modalRef}
-          className="bg-gray-800 rounded-xl shadow-2xl border border-gray-700 max-w-lg w-full max-h-[80vh] flex flex-col"
+          className="bg-theme-bg-elevated rounded-xl shadow-2xl border border-theme-border max-w-lg w-full max-h-[80vh] flex flex-col"
         >
           {/* Header */}
-          <div className="flex items-center justify-between px-4 py-3 border-b border-gray-700">
-            <h2 className="text-lg font-medium text-white">Select a Template</h2>
+          <div className="flex items-center justify-between px-4 py-3 border-b border-theme-border">
+            <h2 className="text-lg font-medium text-theme-text">Select a Template</h2>
             <button
               onClick={onClose}
-              className="p-1 text-gray-400 hover:text-white hover:bg-gray-700 rounded transition-colors"
+              aria-label="Close"
+              title="Close (Esc)"
+              className="p-1 text-theme-text-muted hover:text-theme-text hover:bg-theme-bg-tertiary rounded transition-colors"
             >
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -140,10 +147,8 @@ export function TemplatePickerModal({
           <div className="flex-1 overflow-y-auto p-4">
             {matchingTemplates.length === 0 ? (
               <div className="text-center py-8">
-                <p className="text-gray-400 mb-2">No templates for this aspect ratio.</p>
-                <p className="text-gray-500 text-sm">
-                  Right-click on a slide and select "Save Slide as Template" to create one.
-                </p>
+                <p className="text-theme-text-secondary mb-2">No templates for this aspect ratio.</p>
+                <p className="text-theme-text-muted text-sm">{TEMPLATES_EMPTY_HINT}</p>
               </div>
             ) : (
               <div className="grid grid-cols-3 gap-3">
@@ -151,7 +156,9 @@ export function TemplatePickerModal({
                   <TemplatePreview
                     key={template.id}
                     template={template}
+                    isDefault={isDefaultTemplate(templateDefaults, template)}
                     onClick={() => onSelect(template)}
+                    onToggleDefault={() => toggleDefault(template)}
                   />
                 ))}
               </div>
@@ -159,10 +166,10 @@ export function TemplatePickerModal({
           </div>
 
           {/* Footer */}
-          <div className="px-4 py-3 border-t border-gray-700 flex justify-between">
+          <div className="px-4 py-3 border-t border-theme-border flex justify-between">
             <button
               onClick={() => setIsManagementOpen(true)}
-              className="px-4 py-2 text-sm text-gray-300 hover:text-white hover:bg-gray-700 rounded-lg transition-colors flex items-center gap-2"
+              className="px-4 py-2 text-sm text-theme-text-secondary hover:text-theme-text hover:bg-theme-bg-tertiary rounded-lg transition-colors flex items-center gap-2"
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
@@ -172,7 +179,7 @@ export function TemplatePickerModal({
             </button>
             <button
               onClick={onClose}
-              className="px-4 py-2 text-sm text-gray-300 hover:text-white hover:bg-gray-700 rounded-lg transition-colors"
+              className="px-4 py-2 text-sm text-theme-text-secondary hover:text-theme-text hover:bg-theme-bg-tertiary rounded-lg transition-colors"
             >
               Cancel
             </button>

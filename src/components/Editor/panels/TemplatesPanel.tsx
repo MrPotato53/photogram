@@ -1,23 +1,23 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { useProjectStore } from '../../../stores/projectStore';
-import { getSlideBackground, getTemplateBackground } from '../../../utils/slideBackground';
+import { getSlideBackground } from '../../../utils/slideBackground';
 import { useSlideStore } from '../../../stores/slideStore';
 import { useTemplatesStore, templatesUndoStack } from '../../../stores/templatesStore';
 import { useClickFocusedUndoStackScope } from '../../../hooks/undo/useUndoScope';
 import type { Template } from '../../../types';
 import { ContextMenu, ContextMenuItem } from '../../common/ContextMenu';
-import { TemplateFrames } from '../../common/TemplateFrames';
-import { StarIcon } from '../../common/icons';
+import { TemplateThumbnail, TEMPLATES_EMPTY_HINT } from '../TemplateThumbnail';
 import { usePreferencesStore } from '../../../stores/preferencesStore';
 import { isDefaultTemplate } from '../../../utils/projectDefaults';
 
-import { DESIGN_HEIGHT, getSlideWidth } from '../../../utils/designConstants';
-const MAX_SLIDES = 20;
+import { getSlideWidth } from '../../../utils/designConstants';
+import { MAX_SLIDES } from '../../../constants/canvasLayout';
 const DRAG_THRESHOLD = 5;
+
+const PREVIEW_HEIGHT = 60;
 
 interface TemplatePreviewProps {
   template: Template;
-  designWidth: number;
   /** Starting slide for new projects of this ratio (shows a star). */
   isDefault: boolean;
   onDoubleClick: () => void;
@@ -29,7 +29,6 @@ interface TemplatePreviewProps {
 
 function TemplatePreview({
   template,
-  designWidth,
   isDefault,
   onDoubleClick,
   onContextMenu,
@@ -37,47 +36,30 @@ function TemplatePreview({
   dropIndicator,
   onMouseDown,
 }: TemplatePreviewProps) {
-  // Scale to fit within a small preview box
-  const previewHeight = 60;
-  const previewWidth = (previewHeight * designWidth) / DESIGN_HEIGHT;
-  const scale = previewHeight / DESIGN_HEIGHT;
-
   return (
+    // Outer wrapper doesn't clip, so the drop indicators can sit in the gap.
     <div
-      className={`relative rounded overflow-hidden cursor-grab transition-all hover:ring-2 hover:ring-blue-500 ${
+      className={`relative rounded cursor-grab transition-all hover:ring-2 hover:ring-theme-accent ${
         isDragging ? 'opacity-30 scale-95' : ''
       }`}
-      style={{ width: previewWidth, height: previewHeight, backgroundColor: getTemplateBackground(template) }}
       onDoubleClick={onDoubleClick}
       onContextMenu={onContextMenu}
       onMouseDown={onMouseDown}
       data-template-id={template.id}
       title={`Double-click to add slide with: ${template.name}`}
     >
-      {/* Drop indicator - left */}
       {dropIndicator === 'left' && (
-        <div className="absolute left-0 top-0 bottom-0 w-0.5 bg-blue-500 -translate-x-1.5 z-20 rounded-full shadow-[0_0_4px_rgba(59,130,246,0.5)]" />
+        <div className="absolute left-0 top-0 bottom-0 w-0.5 bg-theme-accent -translate-x-1.5 z-20 rounded-full shadow-[0_0_4px_rgba(59,130,246,0.5)]" />
       )}
-      {/* Drop indicator - right */}
       {dropIndicator === 'right' && (
-        <div className="absolute right-0 top-0 bottom-0 w-0.5 bg-blue-500 translate-x-1.5 z-20 rounded-full shadow-[0_0_4px_rgba(59,130,246,0.5)]" />
+        <div className="absolute right-0 top-0 bottom-0 w-0.5 bg-theme-accent translate-x-1.5 z-20 rounded-full shadow-[0_0_4px_rgba(59,130,246,0.5)]" />
       )}
 
-      <TemplateFrames template={template} scale={scale} />
-
-      {isDefault && (
-        <div
-          className="absolute top-0.5 left-0.5 p-0.5 rounded bg-black/60 text-amber-400"
-          title="Starting slide for new projects"
-        >
-          <StarIcon filled className="w-2.5 h-2.5" />
+      <TemplateThumbnail template={template} height={PREVIEW_HEIGHT} isDefault={isDefault}>
+        <div className="absolute bottom-0 left-0 right-0 px-1 py-0.5 bg-black/60 text-white text-[11px] truncate">
+          {template.name}
         </div>
-      )}
-
-      {/* Template name */}
-      <div className="absolute bottom-0 left-0 right-0 px-1 py-0.5 bg-black/60 text-white text-[9px] truncate">
-        {template.name}
-      </div>
+      </TemplateThumbnail>
     </div>
   );
 }
@@ -331,15 +313,13 @@ export function TemplatesPanel() {
             />
           </svg>
           <p className="text-sm text-center">No templates</p>
-          <p className="text-xs text-center mt-1 opacity-70">
-            Right-click a slide to save it as a template
-          </p>
+          <p className="text-xs text-center mt-1 opacity-70">{TEMPLATES_EMPTY_HINT}</p>
         </div>
 
         {/* Save template button */}
         <button
           onClick={handleSaveCurrentSlide}
-          className="mt-3 w-full py-2 border border-dashed border-theme-border rounded text-sm text-theme-text-secondary hover:border-blue-500 hover:text-blue-500 transition-colors"
+          className="mt-3 w-full py-2 border border-dashed border-theme-border rounded text-sm text-theme-text-secondary hover:border-theme-accent hover:text-theme-accent-text transition-colors"
         >
           + Save Current Slide as Template
         </button>
@@ -365,18 +345,18 @@ export function TemplatesPanel() {
               if (e.key === 'Enter') handleConfirmRename();
               if (e.key === 'Escape') handleCancelRename();
             }}
-            className="flex-1 px-2 py-1 text-sm bg-gray-700 border border-gray-600 rounded text-white focus:outline-none focus:border-blue-500"
+            className="flex-1 px-2 py-1 text-sm bg-theme-bg-tertiary border border-theme-border rounded text-theme-text focus:outline-none focus:border-theme-accent"
             placeholder="Template name"
           />
           <button
             onClick={handleConfirmRename}
-            className="px-2 py-1 text-xs bg-blue-500 text-white rounded hover:bg-blue-600"
+            className="px-2 py-1 text-xs bg-theme-accent text-theme-on-accent rounded hover:bg-theme-accent-hover"
           >
             Save
           </button>
           <button
             onClick={handleCancelRename}
-            className="px-2 py-1 text-xs bg-gray-600 text-white rounded hover:bg-gray-500"
+            className="px-2 py-1 text-xs bg-theme-bg-tertiary text-theme-text rounded hover:bg-theme-hover"
           >
             Cancel
           </button>
@@ -390,7 +370,6 @@ export function TemplatesPanel() {
             <TemplatePreview
               key={template.id}
               template={template}
-              designWidth={designWidth}
               isDefault={isDefaultTemplate(templateDefaults, template)}
               onDoubleClick={() => handleAddSlideWithTemplate(template)}
               onContextMenu={(e) => handleContextMenu(e, template.id)}
@@ -405,7 +384,7 @@ export function TemplatesPanel() {
       {/* Save template button */}
       <button
         onClick={handleSaveCurrentSlide}
-        className="mt-3 w-full py-2 border border-dashed border-theme-border rounded text-sm text-theme-text-secondary hover:border-blue-500 hover:text-blue-500 transition-colors"
+        className="mt-3 w-full py-2 border border-dashed border-theme-border rounded text-sm text-theme-text-secondary hover:border-theme-accent hover:text-theme-accent-text transition-colors"
       >
         + Save Current Slide as Template
       </button>

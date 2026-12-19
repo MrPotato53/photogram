@@ -18,16 +18,16 @@ export function Button({
     <button
       className={clsx(
         'inline-flex items-center justify-center font-medium rounded-md transition-colors',
-        'focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500',
+        'focus:outline-none focus-visible:ring-2 focus-visible:ring-theme-focus',
         'disabled:opacity-50 disabled:cursor-not-allowed',
         {
-          'bg-blue-600 text-white hover:bg-blue-500':
+          'bg-theme-accent text-theme-on-accent hover:bg-theme-accent-hover':
             variant === 'primary',
           'bg-theme-bg-tertiary text-theme-text hover:bg-theme-border-hover border border-theme-border':
             variant === 'secondary',
           'text-theme-text-secondary hover:text-theme-text hover:bg-theme-bg-tertiary':
             variant === 'ghost',
-          'bg-red-600 text-white hover:bg-red-500':
+          'bg-theme-danger-fill text-theme-on-accent hover:bg-theme-danger-fill-hover':
             variant === 'danger',
         },
         {

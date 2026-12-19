@@ -45,10 +45,10 @@ function labelFor(task: UserTask): string {
 }
 
 function barClass(task: UserTask): string {
-  if (task.phase === 'error') return 'bg-red-500';
-  if (task.phase === 'done') return 'bg-green-500';
-  if (task.phase === 'cancelled') return 'bg-gray-500';
-  return 'bg-blue-500';
+  if (task.phase === 'error') return 'bg-theme-danger';
+  if (task.phase === 'done') return 'bg-theme-success';
+  if (task.phase === 'cancelled') return 'bg-theme-text-muted';
+  return 'bg-theme-accent';
 }
 
 function barWidth(task: UserTask): number {
@@ -106,12 +106,12 @@ function TaskRow({ task, now, isCurrentProject }: TaskRowProps) {
         />
       </div>
       {isStalled && (
-        <div className="text-[11px] text-amber-400 mt-1.5">
+        <div className="text-[11px] text-theme-warning mt-1.5">
           No progress for {Math.floor(idleMs / 1000)}s — it may be stuck.
         </div>
       )}
       {task.phase === 'error' && task.errorMessage && (
-        <div className="text-xs text-red-400 mt-1.5 break-words">{task.errorMessage}</div>
+        <div className="text-xs text-theme-danger mt-1.5 break-words">{task.errorMessage}</div>
       )}
     </div>
   );

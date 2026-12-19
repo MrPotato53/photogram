@@ -43,7 +43,7 @@ export function RenameModal({ isOpen, onClose, onRename, currentName, existingNa
             onFocus={(e) => e.target.select()}
           />
           {isDuplicate && (
-            <p className="mt-1 text-xs text-red-500">A project with this name already exists</p>
+            <p className="mt-1 text-xs text-theme-danger">A project with this name already exists</p>
           )}
         </div>
         <div className="flex justify-end gap-3">

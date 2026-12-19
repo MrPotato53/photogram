@@ -109,9 +109,17 @@ export function PreviewModal({
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCloseRef.current();
-      if (e.key === 'ArrowLeft') snapToSlideRef.current(currentSlideRef.current - 1);
-      if (e.key === 'ArrowRight') snapToSlideRef.current(currentSlideRef.current + 1);
+      // Claim handled keys so the canvas behind doesn't also nudge/deselect.
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCloseRef.current();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        snapToSlideRef.current(currentSlideRef.current - 1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        snapToSlideRef.current(currentSlideRef.current + 1);
+      }
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
@@ -174,13 +182,15 @@ export function PreviewModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-theme-overlay/70"
     >
       <div className="relative">
         {/* Close button — floating outside the frame */}
         <button
           onClick={onClose}
-          className="absolute -top-3 -right-3 z-10 w-8 h-8 flex items-center justify-center rounded-full bg-gray-800 hover:bg-gray-700 border border-gray-600 transition-colors shadow-lg"
+          aria-label="Close preview"
+          title="Close (Esc)"
+          className="absolute -top-3 -right-3 z-10 w-8 h-8 flex items-center justify-center rounded-full bg-hud-bg hover:bg-hud-hover border border-hud-border transition-colors shadow-lg"
         >
           <svg className="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />

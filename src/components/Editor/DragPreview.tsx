@@ -56,7 +56,7 @@ export function DragPreview() {
       style={{ top: 0, left: 0, willChange: 'transform' }}
     >
       <div
-        className="rounded-lg overflow-hidden shadow-2xl border-2 border-blue-500 bg-theme-bg-secondary"
+        className="rounded-lg overflow-hidden shadow-2xl border-2 border-theme-accent bg-theme-bg-secondary"
         style={{ width: previewSize, height: previewSize }}
       >
         <img
@@ -68,7 +68,7 @@ export function DragPreview() {
       </div>
       <div
         ref={(el) => { dragLabelElement = el; }}
-        className="absolute -bottom-6 left-1/2 -translate-x-1/2 whitespace-nowrap text-xs text-white bg-black/70 px-2 py-1 rounded"
+        className="absolute -bottom-6 left-1/2 -translate-x-1/2 whitespace-nowrap text-xs text-hud-text bg-hud-bg/90 px-2 py-1 rounded"
       >
         Drop on canvas
       </div>

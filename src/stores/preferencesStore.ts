@@ -104,6 +104,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       const merged: Preferences = {
         ...defaultPreferences,
         ...prefs,
+        theme: sanitizeTheme(prefs.theme),
         defaultExportResolution: prefs.defaultExportResolution || defaultPreferences.defaultExportResolution,
         keyboardShortcuts: prefs.keyboardShortcuts || {},
         customAspectRatios: prefs.customAspectRatios || [],
@@ -132,43 +133,26 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
 
   setTheme: async (theme) => {
     const newPrefs = { ...get().preferences, theme };
-    set({ preferences: newPrefs });
+    // persist() sets state synchronously, so the theme class still flips
+    // after the store update, as before.
+    const saved = persist(newPrefs);
     applyTheme(theme);
-    try {
-      await savePreferences(newPrefs);
-    } catch (error) {
-      console.error('Failed to save preferences:', error);
-    }
+    await saved;
   },
 
   setSortBy: async (sortBy) => {
     const newPrefs = { ...get().preferences, sortBy };
-    set({ preferences: newPrefs });
-    try {
-      await savePreferences(newPrefs);
-    } catch (error) {
-      console.error('Failed to save preferences:', error);
-    }
+    await persist(newPrefs);
   },
 
   setDefaultExportResolution: async (key) => {
     const newPrefs = { ...get().preferences, defaultExportResolution: key };
-    set({ preferences: newPrefs });
-    try {
-      await savePreferences(newPrefs);
-    } catch (error) {
-      console.error('Failed to save preferences:', error);
-    }
+    await persist(newPrefs);
   },
 
   setCanvasResolution: async (key) => {
     const newPrefs = { ...get().preferences, canvasResolution: key };
-    set({ preferences: newPrefs });
-    try {
-      await savePreferences(newPrefs);
-    } catch (error) {
-      console.error('Failed to save preferences:', error);
-    }
+    await persist(newPrefs);
   },
 
   setSnapGuideVisibility: async (key, value) => {
@@ -177,35 +161,21 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       ...prefs,
       snapGuideVisibility: { ...prefs.snapGuideVisibility, [key]: value },
     };
-    set({ preferences: newPrefs });
-    try {
-      await savePreferences(newPrefs);
-    } catch (error) {
-      console.error('Failed to save preferences:', error);
-    }
+    await persist(newPrefs);
   },
 
   setKeyboardShortcuts: async (overrides) => {
     const newPrefs = { ...get().preferences, keyboardShortcuts: overrides };
-    set({ preferences: newPrefs });
+    const saved = persist(newPrefs);
     useShortcutsStore.getState().setOverrides(overrides);
-    try {
-      await savePreferences(newPrefs);
-    } catch (error) {
-      console.error('Failed to save preferences:', error);
-    }
+    await saved;
   },
 
   setProjectUnloadDelaySeconds: async (seconds) => {
     if (!Number.isFinite(seconds)) return;
     const clamped = Math.min(Math.max(0, Math.round(seconds)), MAX_PROJECT_UNLOAD_DELAY_SECONDS);
     const newPrefs = { ...get().preferences, projectUnloadDelaySeconds: clamped };
-    set({ preferences: newPrefs });
-    try {
-      await savePreferences(newPrefs);
-    } catch (error) {
-      console.error('Failed to save preferences:', error);
-    }
+    await persist(newPrefs);
   },
 
   addRecentColor: async (color) => {
@@ -213,12 +183,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
     const recentColors = withRecentColor(prefs.recentColors, color);
     if (recentColors.join() === prefs.recentColors.join()) return;
     const newPrefs = { ...prefs, recentColors };
-    set({ preferences: newPrefs });
-    try {
-      await savePreferences(newPrefs);
-    } catch (error) {
-      console.error('Failed to save preferences:', error);
-    }
+    await persist(newPrefs);
   },
 
   toggleSavedColor: async (color) => {
@@ -229,22 +194,12 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       ? prefs.savedColors.filter((c) => c !== norm)
       : [...prefs.savedColors, norm].slice(-MAX_SAVED_COLORS);
     const newPrefs = { ...prefs, savedColors };
-    set({ preferences: newPrefs });
-    try {
-      await savePreferences(newPrefs);
-    } catch (error) {
-      console.error('Failed to save preferences:', error);
-    }
+    await persist(newPrefs);
   },
 
   setCustomAspectRatios: async (ratios) => {
     const newPrefs = { ...get().preferences, customAspectRatios: ratios };
-    set({ preferences: newPrefs });
-    try {
-      await savePreferences(newPrefs);
-    } catch (error) {
-      console.error('Failed to save preferences:', error);
-    }
+    await persist(newPrefs);
   },
 
   setNewProjectBackground: async (color) => {
@@ -272,11 +227,41 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
   },
 }));
 
+const THEME_PREFERENCES: readonly Preferences['theme'][] = ['light', 'dark', 'system'];
+
+/** Saved values from older or hand-edited configs fall back to the default. */
+function sanitizeTheme(value: unknown): Preferences['theme'] {
+  return THEME_PREFERENCES.includes(value as Preferences['theme'])
+    ? (value as Preferences['theme'])
+    : defaultPreferences.theme;
+}
+
+const systemDarkQuery: MediaQueryList | null =
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-color-scheme: dark)')
+    : null;
+
+function resolveTheme(theme: Preferences['theme']): 'light' | 'dark' {
+  if (theme !== 'system') return theme;
+  return systemDarkQuery?.matches === false ? 'light' : 'dark';
+}
+
+/** Re-resolve when the OS appearance changes while "System" is selected. */
+function handleSystemThemeChange() {
+  const { theme } = usePreferencesStore.getState().preferences;
+  if (theme === 'system') applyTheme(theme);
+}
+
+let isListeningToSystemTheme = false;
+
+/**
+ * Set the resolved theme on <html> as data-theme; themes.css keys every
+ * colour token off it. "system" follows prefers-color-scheme live.
+ */
 function applyTheme(theme: Preferences['theme']) {
-  const root = document.documentElement;
-  if (theme === 'dark') {
-    root.classList.add('dark');
-  } else {
-    root.classList.remove('dark');
+  document.documentElement.dataset.theme = resolveTheme(theme);
+  if (systemDarkQuery && !isListeningToSystemTheme) {
+    systemDarkQuery.addEventListener('change', handleSystemThemeChange);
+    isListeningToSystemTheme = true;
   }
 }

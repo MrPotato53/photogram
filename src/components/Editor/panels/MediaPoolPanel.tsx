@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback, memo } from 'react';
+import { useEffect, useRef, useState, useCallback, useMemo, memo } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
@@ -6,14 +6,15 @@ import clsx from 'clsx';
 import { useProjectStore } from '../../../stores/projectStore';
 import { useMediaStore } from '../../../stores/mediaStore';
 import { usePanelStore } from '../../../stores/panelStore';
+import { useElementStore } from '../../../stores/elementStore';
 import { ConfirmDialog } from '../../common/ConfirmDialog';
 import { MediaPreviewModal } from '../MediaPreviewModal';
-import { showInFolder, checkMediaExists, relinkMedia, bulkRelinkMedia, type RelinkResult } from '../../../services/tauri';
+import { showInFolder, checkMediaExists, type RelinkResult } from '../../../services/tauri';
+import { relinkMediaKeepingEdits, bulkRelinkMediaKeepingEdits } from '../../../services/mediaRelink';
 import type { MediaItem } from '../../../types';
 import { updateDragPreviewPosition } from '../DragPreview';
 import { preloadImage } from '../../../utils/imageCache';
 import { MEDIA_DROPZONE_ATTR, isPointerOverMediaPool } from '../../../utils/dropZones';
-import { preserveLiveThumbnails } from '../../../utils/projectMerge';
 import { MEDIA_POOL_ZOOM_LIMITS } from '../../../constants/zoomLimits';
 
 // Zoom settings
@@ -62,16 +63,16 @@ const MediaItemComponent = memo(function MediaItemComponent({
         // don't clobber each other (both set the same Tailwind ring vars).
         // Missing + selected → bright amber with offset: distinct from both
         // "just missing" (dim red) and "selected linked" (blue).
-        isSelected && isMissing && 'ring-2 ring-amber-400 ring-offset-2 ring-offset-theme-bg-secondary',
-        isSelected && !isMissing && 'ring-2 ring-blue-500 ring-offset-2 ring-offset-theme-bg-secondary',
-        !isSelected && isMissing && 'ring-2 ring-red-500/50',
+        isSelected && isMissing && 'ring-2 ring-theme-warning ring-offset-2 ring-offset-theme-bg-secondary',
+        isSelected && !isMissing && 'ring-2 ring-theme-accent ring-offset-2 ring-offset-theme-bg-secondary',
+        !isSelected && isMissing && 'ring-2 ring-theme-danger/50',
         !isSelected && !isMissing && 'hover:ring-2 hover:ring-theme-border',
         isDragging && 'opacity-50 cursor-grabbing'
       )}
       title={isMissing ? `${media.fileName} (Missing)` : media.fileName}
     >
       {isMissing ? (
-        <div className="w-full h-full flex flex-col items-center justify-center text-red-400 px-1 gap-0.5">
+        <div className="w-full h-full flex flex-col items-center justify-center text-theme-danger px-1 gap-0.5">
           <svg className="w-6 h-6 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path
               strokeLinecap="round"
@@ -85,7 +86,7 @@ const MediaItemComponent = memo(function MediaItemComponent({
               (e.g. "…IMG_0421.jpg"). direction:rtl flips truncation to the
               left side while keeping ltr text order via the bdi wrapper. */}
           <span
-            className="text-[10px] leading-tight text-center w-full overflow-hidden whitespace-nowrap"
+            className="text-[11px] leading-tight text-center w-full overflow-hidden whitespace-nowrap"
             style={{ direction: 'rtl', textOverflow: 'ellipsis' }}
           >
             <bdi>{media.fileName}</bdi>
@@ -97,7 +98,7 @@ const MediaItemComponent = memo(function MediaItemComponent({
         // webview decoding N full-resolution photos both janked the UI and
         // competed with the backend's thumbnailer for CPU.
         <div className="w-full h-full flex items-center justify-center animate-pulse bg-theme-bg-tertiary">
-          <svg className="w-6 h-6 text-gray-500/60" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-6 h-6 text-theme-text-muted/60" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path
               strokeLinecap="round"
               strokeLinejoin="round"
@@ -129,7 +130,7 @@ const MediaItemComponent = memo(function MediaItemComponent({
       {/* In-use indicator */}
       {inUse && !isMissing && (
         <div
-          className="absolute bottom-1 right-1 w-2.5 h-2.5 bg-blue-500 rounded-full border border-white/50 shadow-sm"
+          className="absolute bottom-1 right-1 w-2.5 h-2.5 bg-theme-accent rounded-full border border-white/50 shadow-sm"
           title="On canvas"
         />
       )}
@@ -186,7 +187,7 @@ function MediaContextMenu({
   return (
     <div
       ref={menuRef}
-      className="fixed bg-theme-bg-secondary border border-theme-border rounded-lg shadow-xl py-1 min-w-[160px] z-[150]"
+      className="fixed bg-theme-bg-elevated border border-theme-border rounded-lg shadow-xl py-1 min-w-[160px] z-[150]"
       style={{ left: x, top: y }}
     >
       {!isMissing && (
@@ -232,7 +233,7 @@ function MediaContextMenu({
       <div className="my-1 border-t border-theme-border" />
       <button
         onClick={onDelete}
-        className="w-full px-3 py-1.5 text-left text-sm text-red-500 hover:bg-red-500/10 transition-colors"
+        className="w-full px-3 py-1.5 text-left text-sm text-theme-danger hover:bg-theme-danger/10 transition-colors"
       >
         Delete
       </button>
@@ -273,7 +274,7 @@ function EmptyAreaContextMenu({
   return (
     <div
       ref={menuRef}
-      className="fixed bg-theme-bg-secondary border border-theme-border rounded-lg shadow-xl py-1 min-w-[200px] z-[150]"
+      className="fixed bg-theme-bg-elevated border border-theme-border rounded-lg shadow-xl py-1 min-w-[200px] z-[150]"
       style={{ left: x, top: y }}
     >
       <button
@@ -322,7 +323,7 @@ function RelinkSummaryToast({ summary, onDismiss }: RelinkSummaryToastProps) {
   }, [ambiguous, notFound, onDismiss]);
 
   return (
-    <div className="fixed bottom-6 right-6 z-[200] w-80 bg-theme-bg-secondary border border-theme-border rounded-lg shadow-2xl p-3 select-none">
+    <div className="fixed bottom-6 right-6 z-[200] w-80 bg-theme-bg-elevated border border-theme-border rounded-lg shadow-2xl p-3 select-none">
       <div className="flex items-center justify-between mb-1.5">
         <span className="text-sm font-medium text-theme-text">
           {`Relinked ${linked} of ${requestedCount}`}
@@ -339,8 +340,8 @@ function RelinkSummaryToast({ summary, onDismiss }: RelinkSummaryToastProps) {
         {exact > 0 && <div>{`${exact} exact match${exact === 1 ? '' : 'es'}`}</div>}
         {renamed > 0 && <div>{`${renamed} renamed (matched by size + dimensions)`}</div>}
         {resaved > 0 && <div>{`${resaved} re-saved (matched by name + dimensions)`}</div>}
-        {ambiguous > 0 && <div className="text-amber-400">{`${ambiguous} ambiguous — multiple candidates`}</div>}
-        {notFound > 0 && <div className="text-red-400">{`${notFound} not found`}</div>}
+        {ambiguous > 0 && <div className="text-theme-warning">{`${ambiguous} ambiguous — multiple candidates`}</div>}
+        {notFound > 0 && <div className="text-theme-danger">{`${notFound} not found`}</div>}
         <div className="mt-1 opacity-70">{`Scanned ${scannedCount} file${scannedCount === 1 ? '' : 's'}`}</div>
       </div>
     </div>
@@ -357,6 +358,16 @@ export function MediaPoolPanel() {
   const removeSelectedMedia = useMediaStore((s) => s.removeSelectedMedia);
   const removeMedia = useMediaStore((s) => s.removeMedia);
   const isMediaInUse = useMediaStore((s) => s.isMediaInUse);
+  // One pass per elements change instead of an elements.some() per tile per
+  // render (same answer as isMediaInUse, which reads this same project).
+  const projectElements = project?.elements;
+  const usedMediaIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const el of projectElements ?? []) {
+      if (el.mediaId) ids.add(el.mediaId);
+    }
+    return ids;
+  }, [projectElements]);
   const draggingMediaId = useMediaStore((s) => s.draggingMediaId);
   const thumbnailVersions = useMediaStore((s) => s.thumbnailVersions);
   const bumpThumbnailVersions = useMediaStore((s) => s.bumpThumbnailVersions);
@@ -516,8 +527,13 @@ export function MediaPoolPanel() {
     const handleKeyDown = async (e: KeyboardEvent) => {
       if (e.key === 'Backspace' || e.key === 'Delete') {
         if (selectedMediaIds.length > 0 && document.activeElement === containerRef.current) {
+          // Same rule as SlidesPanel: a selected canvas element (e.g. via Tab
+          // cycling, which keeps this panel focused) wins — never delete both.
+          if (useElementStore.getState().selectedElementId) return;
           e.preventDefault();
-          handleDeleteSelected();
+          // Through the ref: the handler's "in use" check must see the
+          // current elements, not the ones from when selection last changed.
+          handleDeleteSelectedRef.current();
         }
       }
     };
@@ -534,6 +550,8 @@ export function MediaPoolPanel() {
       removeSelectedMedia();
     }
   };
+  const handleDeleteSelectedRef = useRef(handleDeleteSelected);
+  handleDeleteSelectedRef.current = handleDeleteSelected;
 
   const confirmDelete = () => {
     removeSelectedMedia();
@@ -689,11 +707,9 @@ export function MediaPoolPanel() {
   const applySingleRelink = useCallback(async (mediaId: string, newPath: string) => {
     if (!project) return;
     try {
-      const updatedProject = await relinkMedia(project.id, mediaId, newPath);
-      // Relink returns before its background thumbnail regeneration finishes,
-      // so the response carries a null path. Applying it verbatim would erase
-      // a `thumbnails-ready` update that had already landed.
-      setProject(preserveLiveThumbnails(updatedProject, useProjectStore.getState().project));
+      // Merges only the relinked media into the live project, so edits made
+      // while the relink ran (and thumbnails already announced) survive.
+      await relinkMediaKeepingEdits(project.id, mediaId, newPath);
       setMissingMediaIds((prev) => {
         const next = new Set(prev);
         next.delete(mediaId);
@@ -713,10 +729,8 @@ export function MediaPoolPanel() {
     async (mediaIds: string[], scanPaths: string[]) => {
       if (!project || mediaIds.length === 0 || scanPaths.length === 0) return;
       try {
-        const response = await bulkRelinkMedia(project.id, mediaIds, scanPaths, 3);
-        // Same race as the single relink — keep any thumbnail path that has
-        // already been announced.
-        setProject(preserveLiveThumbnails(response.project, useProjectStore.getState().project));
+        // Same merge-not-replace as the single relink.
+        const { response } = await bulkRelinkMediaKeepingEdits(project.id, mediaIds, scanPaths, 3);
         // Clear missing flag for everything that got relinked.
         const resolvedIds = new Set(
           response.results
@@ -905,14 +919,14 @@ export function MediaPoolPanel() {
       {...{ [MEDIA_DROPZONE_ATTR]: 'true' }}
       className={clsx(
         'p-3 h-full flex flex-col outline-none',
-        isDraggingOver && 'bg-blue-500/10'
+        isDraggingOver && 'bg-theme-accent/10'
       )}
     >
       {mediaPool.length === 0 ? (
         <div
           className={clsx(
             'flex-1 flex flex-col items-center justify-center text-theme-text-muted border-2 border-dashed rounded-lg transition-colors',
-            isDraggingOver ? 'border-blue-500 bg-blue-500/5' : 'border-theme-border'
+            isDraggingOver ? 'border-theme-accent bg-theme-accent/5' : 'border-theme-border'
           )}
         >
           <svg
@@ -965,7 +979,7 @@ export function MediaPoolPanel() {
               {zoomLevel !== 1 && (
                 <button
                   onClick={() => setZoomLevel(1)}
-                  className="ml-1 px-1.5 py-0.5 text-[10px] rounded bg-theme-bg-tertiary hover:bg-theme-border transition-colors"
+                  className="ml-1 px-1.5 py-0.5 text-[11px] rounded bg-theme-bg-tertiary hover:bg-theme-border transition-colors"
                   title="Reset zoom to 100%"
                 >
                   Reset
@@ -979,7 +993,7 @@ export function MediaPoolPanel() {
               className={clsx(
                 'p-1 rounded transition-colors',
                 showNativeAspectRatio
-                  ? 'bg-blue-500/20 text-blue-400'
+                  ? 'bg-theme-accent/20 text-theme-accent-text'
                   : 'hover:bg-theme-bg-tertiary text-theme-text-muted'
               )}
               title={showNativeAspectRatio ? 'Show cropped thumbnails' : 'Show native aspect ratios'}
@@ -1019,7 +1033,7 @@ export function MediaPoolPanel() {
                       media={media}
                       isSelected={selectedMediaIds.includes(media.id)}
                       isDragging={draggingMediaId === media.id}
-                      inUse={isMediaInUse(media.id)}
+                      inUse={usedMediaIds.has(media.id)}
                       isMissing={missingMediaIds.has(media.id)}
                       showNativeAspectRatio={showNativeAspectRatio}
                       onMouseDown={handleMediaMouseDown}
@@ -1039,14 +1053,14 @@ export function MediaPoolPanel() {
       <div className="mt-3 flex gap-2">
         <button
           onClick={handleImport}
-          className="flex-1 py-2 border border-dashed border-theme-border rounded text-sm text-theme-text-secondary hover:border-blue-500 hover:text-blue-500 transition-colors"
+          className="flex-1 py-2 border border-dashed border-theme-border rounded text-sm text-theme-text-secondary hover:border-theme-accent hover:text-theme-accent-text transition-colors"
         >
           + Import Media
         </button>
         {missingMediaIds.size > 0 && (
           <button
             onClick={() => void startBulkRelink()}
-            className="px-3 py-2 border border-dashed border-amber-500/60 text-amber-500 rounded text-sm hover:bg-amber-500/10 transition-colors whitespace-nowrap"
+            className="px-3 py-2 border border-dashed border-theme-warning/60 text-theme-warning rounded text-sm hover:bg-theme-warning/10 transition-colors whitespace-nowrap"
             title={`Relink ${missingMediaIds.size} missing item${missingMediaIds.size === 1 ? '' : 's'}`}
           >
             {`⚠ Relink ${missingMediaIds.size}`}
@@ -1064,7 +1078,7 @@ export function MediaPoolPanel() {
           </span>
           <button
             onClick={handleDeleteSelected}
-            className="ml-2 p-1 text-red-500 hover:bg-red-500/10 rounded transition-colors"
+            className="ml-2 p-1 text-theme-danger hover:bg-theme-danger/10 rounded transition-colors"
             title="Delete (Backspace)"
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">

@@ -1,0 +1,111 @@
+/*
+ * Theme tokens: the single place app colours are defined.
+ *
+ * Each token holds bare RGB channels ("R G B") so Tailwind can apply
+ * opacity modifiers: tailwind.config.js maps them as
+ * `rgb(var(--c-x) / <alpha-value>)`, so `bg-theme-accent/10` works.
+ *
+ * The active theme is chosen by `data-theme` on <html> (set by
+ * preferencesStore.applyTheme; "system" resolves to light or dark there).
+ * To add a theme, add one `[data-theme="name"]` block defining every
+ * token below and set `color-scheme` to match.
+ *
+ * Contrast (WCAG AA, 4.5:1 for body text) is checked for text, text-secondary
+ * and text-muted against bg, bg-secondary, bg-tertiary and bg-elevated.
+ */
+
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+
+  /* Surfaces, from the app background up to popovers and modals */
+  --c-bg: 250 250 250;
+  --c-bg-secondary: 244 244 245;
+  --c-bg-tertiary: 228 228 231;
+  --c-bg-elevated: 255 255 255;
+
+  /* Interactive fills for hovered and pressed items */
+  --c-hover: 228 228 231;
+  --c-active: 212 212 216;
+
+  --c-border: 228 228 231;
+  --c-border-hover: 212 212 216;
+
+  --c-text: 24 24 27;
+  --c-text-secondary: 82 82 91;
+  --c-text-muted: 95 95 103;
+
+  /* Accent: fill for primary buttons and selection, accent-text for links
+     and selected labels on ordinary surfaces */
+  --c-accent: 37 99 235;
+  --c-accent-hover: 29 78 216;
+  --c-accent-text: 29 78 216;
+  --c-on-accent: 255 255 255;
+
+  --c-danger: 185 28 28;
+  --c-danger-fill: 185 28 28;
+  --c-danger-fill-hover: 153 27 27;
+  --c-warning: 180 83 9;
+  --c-success: 21 128 61;
+
+  --c-focus: 59 130 246;
+  /* Scrim behind modals; always used with an opacity modifier */
+  --c-overlay: 0 0 0;
+
+  --c-scrollbar: 212 212 216;
+  --c-scrollbar-hover: 161 161 170;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --c-bg: 9 9 11;
+  --c-bg-secondary: 24 24 27;
+  --c-bg-tertiary: 39 39 42;
+  --c-bg-elevated: 24 24 27;
+
+  --c-hover: 63 63 70;
+  --c-active: 82 82 91;
+
+  --c-border: 39 39 42;
+  --c-border-hover: 82 82 91;
+
+  --c-text: 244 244 245;
+  --c-text-secondary: 161 161 170;
+  --c-text-muted: 148 148 156;
+
+  /* blue-600 fill: white label is 5.17:1 (blue-500 was 3.68:1, below AA). */
+  --c-accent: 37 99 235;
+  --c-accent-hover: 29 78 216;
+  --c-accent-text: 96 165 250;
+  --c-on-accent: 255 255 255;
+
+  /* danger = text/icons on dark surfaces; danger-fill = destructive button
+     behind a white label (red-600: 4.83:1, red-500 was 3.76:1). */
+  --c-danger: 239 68 68;
+  --c-danger-fill: 220 38 38;
+  --c-danger-fill-hover: 185 28 28;
+  --c-warning: 251 191 36;
+  --c-success: 34 197 94;
+
+  --c-focus: 59 130 246;
+  --c-overlay: 0 0 0;
+
+  --c-scrollbar: 63 63 70;
+  --c-scrollbar-hover: 82 82 91;
+}
+
+/*
+ * HUD: controls that float over the canvas (zoom controls, crop toolbar,
+ * slide tags, preview chrome). They sit on user content of any colour, so
+ * they stay dark in every theme, like Figma's and Keynote's canvas HUDs.
+ * A theme may still override these if it needs to.
+ */
+:root {
+  --c-hud-bg: 24 24 27;
+  --c-hud-border: 63 63 70;
+  --c-hud-text: 244 244 245;
+  --c-hud-text-muted: 161 161 170;
+  --c-hud-hover: 63 63 70;
+  --c-hud-active: 82 82 91;
+}

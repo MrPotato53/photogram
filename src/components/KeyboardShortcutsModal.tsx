@@ -168,7 +168,7 @@ export function KeyboardShortcutsModal({ isOpen, onClose }: KeyboardShortcutsMod
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by action, category, or keystroke…"
-            className="flex-1 px-3 py-1.5 text-sm bg-theme-bg border border-theme-border rounded text-theme-text placeholder:text-theme-text-muted focus:outline-none focus:ring-1 focus:ring-blue-500"
+            className="flex-1 px-3 py-1.5 text-sm bg-theme-bg border border-theme-border rounded text-theme-text placeholder:text-theme-text-muted focus:outline-none focus:ring-1 focus:ring-theme-focus"
           />
           <button
             onClick={resetAll}
@@ -211,7 +211,7 @@ export function KeyboardShortcutsModal({ isOpen, onClose }: KeyboardShortcutsMod
                           </div>
                         )}
                         {isPending && conflictId && (
-                          <div className="text-[11px] text-amber-400 mt-0.5">
+                          <div className="text-[11px] text-theme-warning mt-0.5">
                             Already bound to "{REGISTRY_BY_ID[conflictId]?.label}".
                           </div>
                         )}
@@ -220,7 +220,7 @@ export function KeyboardShortcutsModal({ isOpen, onClose }: KeyboardShortcutsMod
                       {/* Binding pill */}
                       <div className="flex-shrink-0">
                         {isRecording ? (
-                          <span className="inline-flex items-center px-2 py-1 rounded bg-blue-500/15 border border-blue-500/40 text-xs text-blue-300">
+                          <span className="inline-flex items-center px-2 py-1 rounded bg-theme-accent/15 border border-theme-accent/40 text-xs text-theme-accent-text">
                             Press keys… (Esc cancels)
                           </span>
                         ) : current ? (
@@ -239,7 +239,7 @@ export function KeyboardShortcutsModal({ isOpen, onClose }: KeyboardShortcutsMod
                             <>
                               <button
                                 onClick={() => applyBinding(action.id, pending!.binding, !!conflictId)}
-                                className="px-2 py-1 text-xs rounded bg-blue-500 hover:bg-blue-600 text-white transition-colors"
+                                className="px-2 py-1 text-xs rounded bg-theme-accent hover:bg-theme-accent-hover text-theme-on-accent transition-colors"
                               >
                                 {conflictId ? 'Reassign' : 'Save'}
                               </button>
@@ -279,7 +279,7 @@ export function KeyboardShortcutsModal({ isOpen, onClose }: KeyboardShortcutsMod
                             </>
                           )
                         ) : (
-                          <span className="text-[10px] uppercase tracking-wide text-theme-text-muted/70">
+                          <span className="text-[11px] uppercase tracking-wide text-theme-text-muted">
                             built-in
                           </span>
                         )}

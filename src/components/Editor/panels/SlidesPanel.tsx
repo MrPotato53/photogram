@@ -1,7 +1,7 @@
 import { useRef, useState, useEffect, useCallback } from 'react';
 import { Stage, Layer, Group, Image as KonvaImage, Rect } from 'react-konva';
 import { convertFileSrc } from '@tauri-apps/api/core';
-import type { Element } from '../../../types';
+import type { Element, MediaItem } from '../../../types';
 import { useProjectStore } from '../../../stores/projectStore';
 import { useSlideStore } from '../../../stores/slideStore';
 import { useElementStore } from '../../../stores/elementStore';
@@ -15,8 +15,8 @@ import { getBorder, getBorderRect } from '../../../utils/photoBorder';
 import { planPhotoDraw } from '../../../utils/konvaPhotoProps';
 import { getCachedImage, preloadImage } from '../../../utils/imageCache';
 import { DESIGN_HEIGHT, getDesignSize } from '../../../utils/designConstants';
+import { MAX_SLIDES } from '../../../constants/canvasLayout';
 const THUMBNAIL_HEIGHT = 80;
-const MAX_SLIDES = 20;
 
 interface SlidePreviewProps {
   slideIndex: number;
@@ -89,10 +89,15 @@ function SlidePreview({
       const newLoadedImages = new Map<string, HTMLImageElement>();
       let hasChanges = false;
 
+      // id → media, first occurrence wins (same result as mediaPool.find).
+      const mediaById = new Map<string, MediaItem>();
+      for (const m of project?.mediaPool ?? []) {
+        if (!mediaById.has(m.id)) mediaById.set(m.id, m);
+      }
       const entries = slideElements
         .filter((element) => element.type === 'photo' && element.mediaId)
         .map((element) => {
-          const media = project?.mediaPool.find((m) => m.id === element.mediaId);
+          const media = mediaById.get(element.mediaId!);
           // THUMBNAIL FIRST. These tiles are ~80px tall, but `assetPath` is
           // the element's full-resolution embedded copy — decoding those was
           // the whole reason opening this panel took seconds. The pool
@@ -160,16 +165,16 @@ function SlidePreview({
     >
       {/* Drop indicator - left */}
       {dropIndicator === 'left' && (
-        <div className="absolute left-0 top-0 bottom-0 w-1 bg-blue-500 -translate-x-2 z-20 rounded" />
+        <div className="absolute left-0 top-0 bottom-0 w-1 bg-theme-accent -translate-x-2 z-20 rounded" />
       )}
       {/* Drop indicator - right */}
       {dropIndicator === 'right' && (
-        <div className="absolute right-0 top-0 bottom-0 w-1 bg-blue-500 translate-x-2 z-20 rounded" />
+        <div className="absolute right-0 top-0 bottom-0 w-1 bg-theme-accent translate-x-2 z-20 rounded" />
       )}
       {/* Slide content */}
       <div
         className={`w-full h-full rounded overflow-hidden transition-all pointer-events-none ${
-          isSelected ? 'ring-2 ring-blue-500' : 'ring-1 ring-gray-600 hover:ring-gray-500'
+          isSelected ? 'ring-2 ring-theme-accent' : 'ring-1 ring-theme-border-hover hover:ring-theme-text-muted'
         } ${isDragging ? 'opacity-50' : ''}`}
       >
         <Stage width={thumbnailWidth} height={THUMBNAIL_HEIGHT} listening={false}>
@@ -243,14 +248,14 @@ function SlidePreview({
         </Stage>
 
         {/* Slide number badge */}
-        <div className="absolute bottom-1 left-1 px-1 py-0.5 text-[10px] bg-black/60 text-white rounded">
+        <div className="absolute bottom-1 left-1 px-1 py-0.5 text-[11px] bg-black/60 text-white rounded">
           {slideIndex + 1}
         </div>
       </div>
       {/* Delete button - only shown on right-click */}
       {canDelete && showDeleteButton && (
         <button
-          className="absolute top-1 right-1 w-4 h-4 flex items-center justify-center bg-red-500/80 hover:bg-red-500 text-white rounded-full transition-opacity z-20 pointer-events-auto"
+          className="absolute top-1 right-1 w-4 h-4 flex items-center justify-center bg-theme-danger/80 hover:bg-theme-danger text-theme-on-accent rounded-full transition-opacity z-20 pointer-events-auto"
           onMouseDown={(e) => {
             // Prevent drag from starting
             e.stopPropagation();
@@ -631,7 +636,7 @@ export function SlidesPanel() {
       {/* Add empty slide button */}
       <button
         onClick={handleAddSlide}
-        className="flex items-center justify-center w-8 h-8 bg-gray-700 hover:bg-gray-600 text-white rounded transition-colors"
+        className="flex items-center justify-center w-8 h-8 bg-theme-bg-tertiary hover:bg-theme-hover text-theme-text rounded transition-colors"
         title="Add empty slide"
       >
         <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -641,7 +646,7 @@ export function SlidesPanel() {
       {/* Add slide with template button */}
       <button
         onClick={() => setIsTemplatePickerOpen(true)}
-        className="flex items-center justify-center w-8 h-8 bg-gray-700 hover:bg-gray-600 text-white rounded transition-colors"
+        className="flex items-center justify-center w-8 h-8 bg-theme-bg-tertiary hover:bg-theme-hover text-theme-text rounded transition-colors"
         title="Add slide with template"
       >
         <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -665,7 +670,7 @@ export function SlidesPanel() {
       {/* Collapse button - top right */}
       <button
         onClick={() => togglePanel('slides')}
-        className="absolute top-1 right-1 flex items-center justify-center w-5 h-5 text-gray-400 hover:text-white hover:bg-gray-700 rounded transition-colors z-10"
+        className="absolute top-1 right-1 flex items-center justify-center w-5 h-5 text-theme-text-muted hover:text-theme-text hover:bg-theme-hover rounded transition-colors z-10"
         title="Collapse slides panel"
       >
         <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -713,11 +718,11 @@ export function SlidesPanel() {
           }}
         >
           <div
-            className="rounded overflow-hidden ring-2 ring-blue-500 shadow-lg opacity-80"
+            className="rounded overflow-hidden ring-2 ring-theme-accent shadow-lg opacity-80"
             style={{ width: thumbnailWidth, height: THUMBNAIL_HEIGHT }}
           >
-            <div className="w-full h-full bg-gray-800 flex items-center justify-center">
-              <span className="text-white text-sm font-medium">{draggedIndex + 1}</span>
+            <div className="w-full h-full bg-theme-bg-tertiary flex items-center justify-center">
+              <span className="text-theme-text text-sm font-medium">{draggedIndex + 1}</span>
             </div>
           </div>
         </div>

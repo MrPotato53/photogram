@@ -11,7 +11,10 @@ import { KeyboardShortcutsModal } from '../KeyboardShortcutsModal';
 import { ConfirmDialog, Select } from '../common';
 import { useShortcutsStore } from '../../stores/shortcutsStore';
 import { searchByName } from '../../utils/projectSearch';
+import { formatKeystroke } from '../../utils/keyboardShortcuts/keystroke';
 import type { AspectRatio, Template } from '../../types';
+
+const UNDO_HINT = formatKeystroke('mod+z');
 
 const SORT_OPTIONS = [
   { value: 'accessedAt', label: 'Recently Accessed' },
@@ -158,7 +161,7 @@ export function HomePage() {
             aria-label="Search projects"
             spellCheck={false}
             autoComplete="off"
-            className="w-56 px-2.5 py-1.5 text-sm rounded-md bg-theme-bg-tertiary border border-theme-border text-theme-text placeholder:text-theme-text-muted hover:border-theme-border-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors"
+            className="w-56 px-2.5 py-1.5 text-sm rounded-md bg-theme-bg-tertiary border border-theme-border text-theme-text placeholder:text-theme-text-muted hover:border-theme-border-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-theme-focus transition-colors"
           />
           <Select
             options={SORT_OPTIONS}
@@ -173,7 +176,7 @@ export function HomePage() {
       <main className="flex-1 overflow-y-auto p-5">
         {isLoading ? (
           <div className="flex items-center justify-center h-full">
-            <div className="text-theme-text-muted">Loading projects...</div>
+            <div className="text-theme-text-muted">Loading projects…</div>
           </div>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
@@ -229,7 +232,9 @@ export function HomePage() {
         onClose={() => setDeleteState({ ...deleteState, isOpen: false })}
         onConfirm={handleConfirmDelete}
         title="Delete Project"
-        message={`Are you sure you want to delete "${deleteState.name}"? This action cannot be undone.`}
+        // True to the backend: the project goes to a trash that ⌘Z on this
+        // screen restores from; the trash is emptied at the next launch.
+        message={`Delete "${deleteState.name}"? You can undo this with ${UNDO_HINT} until you quit Photogram.`}
         confirmLabel="Delete"
         danger
       />

@@ -882,3 +882,90 @@ angle, and topmost/rotation-exact drop-target selection.
    components that bypass `elementStore` (the swap and replace paths build the project object
    themselves to get one atomic history entry). A store action taking a set of element updates
    would let those paths keep atomicity without re-implementing the update.
+
+---
+
+## Full audit — 2026-12-18 (UI/UX · functionality · optimization · architecture)
+
+Full reports: `docs/audits/2026-12-18/audit-{uiux,functionality,optimization,architecture}.md`.
+Section/item ids below (e.g. "func B2") refer to those files.
+
+### ✅ Fixed in this pass (uncommitted at time of writing)
+- **Crop mode:** canvas shortcuts gated while cropping (only Esc + zoom live); slide add/dup/delete
+  shortcuts blocked in crop mode; deleting the cropping element's slide exits crop mode; rotated crop
+  move-compensation clamp; Escape no longer double-cancels.
+- **Keyboard cross-talk stop-gap:** global handlers bail on `defaultPrevented` and on select /
+  contentEditable / `role=slider` targets; Modal, PreviewModal, MediaPreviewModal, Template modals,
+  ContextMenu, ColorPopover, MediaPool claim their keys; crop-toolbar inputs keep Enter.
+- **Canvas:** flip repaints straightened photos; no resize snapping on rotated frames; paste centres on
+  rotated footprint; paste/duplicate/duplicate-slide share `withOwnAssetCopy` (no cross-project or shared
+  asset files); MediaPool Backspace stale "in use" check; preview carousel no longer resets to slide 1.
+- **Perf:** thumbnail resize-before-orient (~32% faster on rotated photos); `get_project` skips source
+  reads for full-size thumbnails; `image` crate trimmed to used formats (~4 MB smaller binary);
+  Map/Set lookups; stable modal callbacks.
+- **Cleanup:** ~25 dead items removed (incl. Rust `delete_media`, unused npm deps); shared
+  `MAX_SLIDES`, `CANVAS_SIDE_MARGIN`, `nextZIndex`; `persist()`, `closeContextMenu`, `setProject`,
+  `withThumbnailPaths`, `trackOrphanedAsset` dedupes; `CropRect = Bounds`; a11y labels, focus-visible,
+  dialog semantics, theme tokens, shortcut-derived tooltips.
+- New tests: `validate:paste` (7), `validate:keyboard` (28).
+
+### ⏳ Open — owner decisions
+**Bugs / data integrity (highest priority)**
+1. Asset files leak: ~5.4 GB unreferenced on this machine; `historyStore.clear()` drops pending
+   deletions (opt B6). Fix deletes files → needs sign-off.
+2. Stale-capture race: store actions `await updateProject` then `setProject(saved)`, clobbering edits
+   made during the await (arch B1).
+3. Backend project-file writes have no lock; relink installs disk copy wholesale and isn't undoable (arch B2).
+4. Flip semantics differ between flat renderer and straightened/crop paths (func B1).
+5. Cropping a canvas-rotated element: preview misplaced, Apply moves the frame (func B2); rotated crop
+   handles clamp to upright box (func B3); crop session lives in the live project (func B4).
+6. Remaining keyboard cross-talk (M/L/S/E, ⌘T behind Export/Preferences) → keyboard-owner stack (uiux B1, arch B4).
+7. No user-facing error channel; ~60 log-only catches (arch B8).
+
+**Perf (larger)**
+- 24/25 Tauri commands run on the main thread → async + project-file lock (opt B1).
+- Export: sync encode, base64, all slides in one IPC message (opt B2). Export culling (opt A6/A7).
+- Display proxies / shared decode for canvas memory (opt B4/B5); per-frame editor re-renders (opt B7).
+- Release profile `strip`/`lto` (opt A4, ~2.6 MB more; loses symbolicated backtraces).
+
+**UX / product**
+- Nudge coalescing into one undo step (uiux B2); slide-relative X/Y (B3); light theme completion (B4);
+  contrast (B5); lock UI vs remove `locked` (B6); unreachable Templates floating panel (B7);
+  single-click open on project cards (B8); delete-project copy says "cannot be undone" but ⌘Z restores (A8);
+  plus B9–B18 and missing features list (uiux C).
+- `withOwnAssetCopy` now clears `assetPath` when embedding fails for paste/duplicate too (was: shared path).
+
+**Major reworks (later)** — arch C1–C7: decompose CanvasArea / CropOverlay / MediaPoolPanel, single
+project writer, explicit `slideId`, unified keyboard dispatcher, Rust tests.
+
+### ✅ Round 2 (2026-12-18, owner-approved) — uncommitted at time of writing
+- **Asset leak (opt B6):** startup sweep `sweep_orphaned_assets` (once per process; aborts on any
+  unreadable project/template; regular files directly in `assets/<dir>/` only) + history-driven cleanup
+  ordered behind saves; `delete_element_asset` re-checks the saved project. Ran on this machine:
+  484 → 155 files (7.3 → 2.5 GB), all 152 referenced assets present.
+- **Locking + off-main-thread (arch B2, opt B1):** per-file named locks (`utils/locks.rs`,
+  `modify_project`), asset gate RwLock, unique temp files; heavy commands via `spawn_blocking`;
+  frontend per-file `serialQueue` keeps last-issued-wins. Relink merges only relinked media (also into
+  parked/closed copies).
+- **Crop (func B1–B5):** flip = mirror in place; crop + contentRotation stored in source space,
+  `toDisplayCrop`/`toDisplayRotation` for straightened render + crop session; crop session in the frame's
+  upright axes (`commitCropSession`, exact no-op Apply); handles clamp to rotated image;
+  `cancelCropMode` + `settleCropForProjectWrite` keep transient framing out of history/disk.
+  No saved straightened+flipped photos existed, so no migration.
+- **UX:** nudge bursts = one undo step (`nudgeSession.ts`); slide-relative X (`slidePosition.ts`);
+  Lock (context menu, EditBar, Layers, ⇧⌘L; enforced in stores/actions); shared `TemplateThumbnail`
+  for picker, floating panel, manager; delete-project copy.
+- **Theme:** semantic RGB-channel tokens in `src/styles/themes.css` (`data-theme`), HUD tokens,
+  System option; contrast AA except dark accent fill (white on blue-500 = 3.68:1, owner to decide).
+
+## Round 3 — instant-apply actions, self-healing saves, streamed export (2026-12-18, uncommitted)
+
+**Fixed: arch B1 (edits lost during slow actions), arch B8 (silent save failures), opt B2 (export IPC).**
+
+- **Instant-apply actions.** Every element, slide and media action now applies to the store immediately (one undo entry) and saves through `services/projectPersistence`. Actions that copy asset files (add, paste, duplicate, duplicate slide) do the copy first, then apply to the *latest* store state, so a drag or another action that lands meanwhile survives. Duplicate slide takes each source's current values; a source deleted meanwhile is skipped, and one whose photo was replaced drops the stale asset copy.
+- **Self-healing saves.** Memory is the truth and disk catches up: the saver writes the latest whole document per project and coalesces versions that arrive mid-write. A failed write stays pending, retries with backoff (1 s → 30 s), on focus and on the next edit, and writes the newest version when it lands. A deleted project's write is dropped. Status lives in `saveStatusStore`, shown by `SaveStatusIndicator` in the tab bar only while failing (it escalates after 30 s, explains disk-full or permission errors, and retries on click).
+- **Quit waits for saves.** ⌘Q (now a custom menu item) and the window close button go through `commands/quit.rs` and `services/quitGuard.ts`, which flush, then exit. If saves fail: "Quit Anyway / Keep Open". The backend quits anyway after 15 s if the frontend never answers, and a second ⌘Q quits at once. **Known gap:** macOS Dock Quit and logout terminate without asking (tao implements no `applicationShouldTerminate`), so the frontend also flushes a debounced save when the window blurs or hides.
+- **Last-good backup.** Each project save keeps the previous file as `<id>.json.bak` (a hard link, only if the old file parses). A damaged project file is read from its backup, but a missing one is never resurrected. The backup travels to and from the trash with its project.
+- **Streamed export.** `begin_export` → `write_export_slide` (raw bytes per slide, no base64 or JSON) → `commit_export` (moves staged files into the output folder) / `abort_export`. Slide N+1 renders while N is written; peak memory is one or two slides. Cancel works until the commit and leaves nothing behind. Staging lives in app data and is cleared at launch.
+- Tests: `scripts/validate-saves.mjs` (17 checks, mutation-verified against the old race), plus Rust tests for the backup and export commit (21 total).
+- **Not verified in the running app:** export timing versus the old path, byte-identical output (WebKit uses one encoder for `toBlob` and `toDataURL`, so output should match), and the quit dialog.

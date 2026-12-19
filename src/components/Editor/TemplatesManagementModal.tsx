@@ -110,18 +110,28 @@ export function TemplatesManagementModal({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (isRenaming) return;
       if (e.key === 'Escape') {
+        e.preventDefault();
         handleClose();
       } else if (e.key === 'Enter' && selectedTemplateId) {
         e.preventDefault();
         startRename(selectedTemplateId);
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedTemplateId) {
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        // Claimed even with nothing selected: the modal owns these keys, so
+        // they must never delete the canvas element behind it.
         e.preventDefault();
-        handleDeleteTemplate(selectedTemplateId);
+        if (selectedTemplateId) handleDeleteTemplate(selectedTemplateId);
+      } else if (e.key.startsWith('Arrow')) {
+        // Mark as handled without blocking native scrolling, so the canvas
+        // behind the modal doesn't nudge its selected element.
+        e.stopPropagation();
       }
     };
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    // Capture phase so the preventDefault above is seen by the canvas's
+    // window (bubble) listeners — otherwise Delete also removes the
+    // selected canvas element.
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [isOpen, handleClose, selectedTemplateId, isRenaming, startRename, handleDeleteTemplate]);
 
   // Close on click outside
@@ -250,17 +260,19 @@ export function TemplatesManagementModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-theme-overlay/50">
       <div
         ref={modalRef}
-        className="bg-gray-800 rounded-xl shadow-2xl border border-gray-700 w-[1000px] max-w-[92vw] max-h-[85vh] flex flex-col"
+        className="bg-theme-bg-elevated rounded-xl shadow-2xl border border-theme-border w-[1000px] max-w-[92vw] max-h-[85vh] flex flex-col"
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-gray-700">
-          <h2 className="text-lg font-medium text-white">Manage Templates</h2>
+        <div className="flex items-center justify-between px-4 py-3 border-b border-theme-border">
+          <h2 className="text-lg font-medium text-theme-text">Manage Templates</h2>
           <button
             onClick={handleClose}
-            className="p-1 text-gray-400 hover:text-white hover:bg-gray-700 rounded transition-colors"
+            aria-label="Close"
+            title="Close (Esc)"
+            className="p-1 text-theme-text-muted hover:text-theme-text hover:bg-theme-hover rounded transition-colors"
           >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -273,7 +285,7 @@ export function TemplatesManagementModal({
           {matchingTemplates.length === 0 ? (
             <div className="text-center py-12">
               <svg
-                className="w-16 h-16 mx-auto mb-4 text-gray-600"
+                className="w-16 h-16 mx-auto mb-4 text-theme-text-muted"
                 fill="none"
                 stroke="currentColor"
                 viewBox="0 0 24 24"
@@ -285,14 +297,14 @@ export function TemplatesManagementModal({
                   d="M4 5a1 1 0 011-1h14a1 1 0 011 1v2a1 1 0 01-1 1H5a1 1 0 01-1-1V5zM4 13a1 1 0 011-1h6a1 1 0 011 1v6a1 1 0 01-1 1H5a1 1 0 01-1-1v-6zM16 13a1 1 0 011-1h2a1 1 0 011 1v6a1 1 0 01-1 1h-2a1 1 0 01-1-1v-6z"
                 />
               </svg>
-              <p className="text-gray-400 mb-2">No templates for this aspect ratio</p>
-              <p className="text-gray-500 text-sm">
+              <p className="text-theme-text-secondary mb-2">No templates for this aspect ratio</p>
+              <p className="text-theme-text-muted text-sm">
                 Right-click on a slide and select "Save Slide as Template" to create one.
               </p>
             </div>
           ) : (
             <>
-              <p className="text-xs text-gray-500 mb-3">
+              <p className="text-xs text-theme-text-muted mb-3">
                 Click a selected template's name (or press Return) to rename. Drag to reorder. Press Delete to remove. Star one to start new projects with it.
               </p>
               <div ref={gridRef} className="flex flex-wrap gap-3 px-2">
@@ -332,10 +344,10 @@ export function TemplatesManagementModal({
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-3 border-t border-gray-700 flex justify-end">
+        <div className="px-4 py-3 border-t border-theme-border flex justify-end">
           <button
             onClick={handleClose}
-            className="px-4 py-2 text-sm bg-gray-700 text-white rounded-lg hover:bg-gray-600 transition-colors"
+            className="px-4 py-2 text-sm bg-theme-bg-tertiary text-theme-text rounded-lg hover:bg-theme-hover transition-colors"
           >
             Done
           </button>

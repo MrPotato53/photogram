@@ -1,6 +1,12 @@
 import clsx from 'clsx';
 import { usePanelStore, type PanelId } from '../../stores/panelStore';
 import { useEditorHistory } from '../../hooks/useEditorHistory';
+import { useShortcutsStore } from '../../stores/shortcutsStore';
+import { REGISTRY_BY_ID, type ShortcutActionId } from '../../utils/keyboardShortcuts/registry';
+import { formatKeystroke } from '../../utils/keyboardShortcuts/keystroke';
+
+const shortcutHint = (id: ShortcutActionId): string =>
+  formatKeystroke(REGISTRY_BY_ID[id]?.defaultBinding ?? '');
 
 interface EditorToolbarProps {
   projectName: string;
@@ -13,19 +19,23 @@ interface ToolbarButtonProps {
   icon: React.ReactNode;
   isActive: boolean;
   onClick: () => void;
+  /** Customizable shortcut whose current binding is shown in the tooltip. */
+  shortcutId?: ShortcutActionId;
 }
 
-function ToolbarButton({ label, icon, isActive, onClick }: ToolbarButtonProps) {
+function ToolbarButton({ label, icon, isActive, onClick, shortcutId }: ToolbarButtonProps) {
+  const binding = useShortcutsStore((s) => (shortcutId ? s.getBinding(shortcutId) : ''));
+  const hint = formatKeystroke(binding);
   return (
     <button
       onClick={onClick}
       className={clsx(
         'flex items-center gap-1.5 px-2.5 py-1 rounded text-sm transition-colors',
         isActive
-          ? 'bg-blue-500/20 text-blue-500'
+          ? 'bg-theme-accent/20 text-theme-accent-text'
           : 'text-theme-text-secondary hover:text-theme-text hover:bg-theme-bg-tertiary'
       )}
-      title={label}
+      title={hint ? `${label} (${hint})` : label}
     >
       {icon}
       <span className="hidden sm:inline">{label}</span>
@@ -48,9 +58,10 @@ export function EditorToolbar({ projectName, onPreviewClick, onExportClick }: Ed
   // what Cmd+Z does.
   const { undo, redo, canUndo, canRedo } = useEditorHistory();
 
-  const panelButtons: { id: PanelId; label: string; icon: React.ReactNode }[] = [
+  const panelButtons: { id: PanelId; shortcutId: ShortcutActionId; label: string; icon: React.ReactNode }[] = [
     {
       id: 'mediaPool',
+      shortcutId: 'togglePanel.mediaPool',
       label: 'Media',
       icon: (
         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -65,6 +76,7 @@ export function EditorToolbar({ projectName, onPreviewClick, onExportClick }: Ed
     },
     {
       id: 'layers',
+      shortcutId: 'togglePanel.layers',
       label: 'Layers',
       icon: (
         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -79,6 +91,7 @@ export function EditorToolbar({ projectName, onPreviewClick, onExportClick }: Ed
     },
     {
       id: 'slides',
+      shortcutId: 'togglePanel.slides',
       label: 'Slides',
       icon: (
         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -113,9 +126,9 @@ export function EditorToolbar({ projectName, onPreviewClick, onExportClick }: Ed
               'p-1.5 rounded transition-colors',
               canUndo
                 ? 'text-theme-text hover:bg-theme-bg-tertiary'
-                : 'text-theme-text-tertiary opacity-40 cursor-not-allowed'
+                : 'text-theme-text-muted opacity-40 cursor-not-allowed'
             )}
-            title="Undo (Cmd+Z)"
+            title={`Undo (${shortcutHint('canvas.undo')})`}
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path
@@ -133,9 +146,9 @@ export function EditorToolbar({ projectName, onPreviewClick, onExportClick }: Ed
               'p-1.5 rounded transition-colors',
               canRedo
                 ? 'text-theme-text hover:bg-theme-bg-tertiary'
-                : 'text-theme-text-tertiary opacity-40 cursor-not-allowed'
+                : 'text-theme-text-muted opacity-40 cursor-not-allowed'
             )}
-            title="Redo (Cmd+Shift+Z)"
+            title={`Redo (${shortcutHint('canvas.redo')})`}
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path
@@ -158,6 +171,7 @@ export function EditorToolbar({ projectName, onPreviewClick, onExportClick }: Ed
             icon={button.icon}
             isActive={panelOpen[button.id]}
             onClick={() => togglePanel(button.id)}
+            shortcutId={button.shortcutId}
           />
         ))}
 
@@ -179,6 +193,7 @@ export function EditorToolbar({ projectName, onPreviewClick, onExportClick }: Ed
           }
           isActive={editBarOpen}
           onClick={() => togglePanel('editBar')}
+          shortcutId="togglePanel.editBar"
         />
       </div>
 
@@ -196,7 +211,7 @@ export function EditorToolbar({ projectName, onPreviewClick, onExportClick }: Ed
           <span className="hidden sm:inline">Preview</span>
         </button>
         <button
-          className="px-3 py-1 text-sm bg-blue-500 text-white rounded hover:bg-blue-600 transition-colors"
+          className="px-3 py-1 text-sm bg-theme-accent text-theme-on-accent rounded hover:bg-theme-accent-hover transition-colors"
           onClick={onExportClick}
         >
           Export

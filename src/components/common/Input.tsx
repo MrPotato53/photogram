@@ -26,14 +26,14 @@ export function Input({ label, error, className, id, ...props }: InputProps) {
           'bg-theme-bg-tertiary border text-theme-text',
           'placeholder:text-theme-text-muted',
           'hover:border-theme-border-hover',
-          'focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500',
+          'focus:outline-none focus-visible:ring-2 focus-visible:ring-theme-focus',
           'transition-colors',
-          error ? 'border-red-500' : 'border-theme-border',
+          error ? 'border-theme-danger' : 'border-theme-border',
           className
         )}
         {...props}
       />
-      {error && <p className="text-sm text-red-500">{error}</p>}
+      {error && <p className="text-sm text-theme-danger">{error}</p>}
     </div>
   );
 }

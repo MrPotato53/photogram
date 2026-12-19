@@ -145,7 +145,7 @@ function HexField({ value, onCommit }: { value: string; onCommit: (hex: string) 
         }}
         maxLength={7}
         spellCheck={false}
-        className="flex-1 min-w-0 px-2 py-1 text-xs font-mono rounded bg-theme-bg-tertiary border border-theme-border text-theme-text focus:outline-none focus:border-blue-500"
+        className="flex-1 min-w-0 px-2 py-1 text-xs font-mono rounded bg-theme-bg-tertiary border border-theme-border text-theme-text focus:outline-none focus:border-theme-accent"
         aria-label="Hex colour"
       />
       {CAN_SAMPLE_SCREEN && <ScreenDropper onPick={onCommit} />}
@@ -179,7 +179,7 @@ function ScreenDropper({ onPick }: { onPick: (hex: string) => void }) {
       aria-label="Pick a colour from the screen"
       className={clsx(
         'shrink-0 p-1 rounded text-theme-text-secondary hover:text-theme-text hover:bg-theme-bg-tertiary transition-colors',
-        isSampling && 'text-blue-500'
+        isSampling && 'text-theme-accent-text'
       )}
     >
       <PipetteIcon className="w-4 h-4" />
@@ -251,7 +251,7 @@ function Swatch({ color, isActive, onClick, onRemove }: SwatchProps) {
         }}
         className={clsx(
           'block w-5 h-5 rounded border transition-shadow',
-          isActive ? 'border-blue-500 ring-1 ring-blue-500' : 'border-theme-border hover:ring-1 hover:ring-theme-border-hover'
+          isActive ? 'border-theme-accent ring-1 ring-theme-accent' : 'border-theme-border hover:ring-1 hover:ring-theme-border-hover'
         )}
         style={{ backgroundColor: color }}
         title={onRemove ? `${color.toUpperCase()} — right-click to remove` : color.toUpperCase()}

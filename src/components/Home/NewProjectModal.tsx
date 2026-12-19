@@ -267,7 +267,7 @@ export function NewProjectModal({ isOpen, onClose, onCreate, existingNames }: Ne
             autoFocus
           />
           {isDuplicate && (
-            <p className="mt-1 text-xs text-red-500">A project with this name already exists</p>
+            <p className="mt-1 text-xs text-theme-danger">A project with this name already exists</p>
           )}
         </div>
 
@@ -301,7 +301,7 @@ export function NewProjectModal({ isOpen, onClose, onCreate, existingNames }: Ne
               <button
                 type="button"
                 onClick={handleDeletePreset}
-                className="px-2.5 rounded-md border border-theme-border bg-theme-bg-tertiary text-red-400 hover:bg-red-500/10 hover:border-red-500/40 transition-colors"
+                className="px-2.5 rounded-md border border-theme-border bg-theme-bg-tertiary text-theme-danger hover:bg-theme-danger/10 hover:border-theme-danger/40 transition-colors"
                 title="Delete this saved preset"
                 aria-label="Delete preset"
               >
@@ -339,7 +339,7 @@ export function NewProjectModal({ isOpen, onClose, onCreate, existingNames }: Ne
             <button
               type="button"
               onClick={handleSavePreset}
-              className="mb-[3px] px-3 py-1.5 text-sm rounded-md border border-blue-500/40 text-blue-400 hover:bg-blue-500/10 transition-colors whitespace-nowrap"
+              className="mb-[3px] px-3 py-1.5 text-sm rounded-md border border-theme-accent/40 text-theme-accent-text hover:bg-theme-accent/10 transition-colors whitespace-nowrap"
               title="Save this ratio as a preset"
             >
               Save preset
@@ -412,7 +412,7 @@ export function NewProjectModal({ isOpen, onClose, onCreate, existingNames }: Ne
                   </span>
                   <button
                     onClick={() => handleRemovePhoto(index)}
-                    className="ml-2 text-theme-text-muted hover:text-red-500 transition-colors"
+                    className="ml-2 text-theme-text-muted hover:text-theme-danger transition-colors"
                   >
                     <svg
                       className="w-4 h-4"
