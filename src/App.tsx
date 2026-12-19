@@ -10,11 +10,19 @@ import { EditorLayout } from './components/Editor/EditorLayout';
 import { TaskTray } from './components/TaskTray';
 import { useThumbnailSync } from './hooks/useThumbnailSync';
 import { useUndoShortcuts } from './hooks/undo/useUndoShortcuts';
+import { ensureAssetSweep } from './services/assetSweep';
+import { installQuitGuard } from './services/quitGuard';
 
 export default function App() {
   const { loadPreferences } = usePreferencesStore();
   const { loadTemplates } = useTemplatesStore();
   const { tabs, activeTabId } = useTabsStore();
+
+  // Delete unused embedded photo copies once per launch. Starts now, before
+  // any project can open; opening one waits for it (services/assetSweep).
+  useEffect(() => {
+    void ensureAssetSweep();
+  }, []);
 
   useEffect(() => {
     void Promise.all([loadPreferences(), loadTemplates()]).then(() => {
@@ -36,6 +44,9 @@ export default function App() {
       void unlisten.then((fn) => fn());
     };
   }, []);
+
+  // Closing the window or quitting writes pending saves first.
+  useEffect(() => installQuitGuard(), []);
 
   // App-wide: thumbnails keep arriving for projects in the background too.
   useThumbnailSync();

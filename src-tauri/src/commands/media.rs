@@ -1,11 +1,14 @@
 use crate::models::{MediaItem, Project};
 use chrono::Utc;
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use tauri::{command, AppHandle, Emitter};
 use uuid::Uuid;
-use super::utils::paths::{get_projects_dir, get_thumbnails_dir, get_assets_dir};
-use super::utils::fs_atomic::write_atomic;
+use super::utils::blocking::run_blocking;
+use super::utils::locks::{asset_gate, with_project_lock};
+use super::utils::paths::{get_thumbnails_dir, get_assets_dir, validate_project_id};
+use super::utils::project_file::{modify_project, project_path, read_project};
 use super::utils::image_processing::{
     collect_image_files, is_image_file, get_image_dimensions, generate_thumbnail,
     generate_thumbnail_fast,
@@ -31,35 +34,40 @@ pub struct ThumbnailUpdate {
 }
 
 #[command]
-pub fn import_media_files(
+pub async fn import_media_files(
     app: AppHandle,
     project_id: String,
+    file_paths: Vec<String>,
+) -> Result<Vec<MediaItem>, String> {
+    validate_project_id(&project_id)?;
+    run_blocking(move || import_media(&app, &project_id, file_paths)).await
+}
+
+fn media_file_names(project: &Project) -> HashSet<String> {
+    project.media_pool.iter().map(|m| m.file_name.clone()).collect()
+}
+
+fn import_media(
+    app: &AppHandle,
+    project_id: &str,
     file_paths: Vec<String>,
 ) -> Result<Vec<MediaItem>, String> {
     use rayon::prelude::*;
 
     // Create thumbnails directory (only thumbnails are stored in app data)
-    let thumbnails_dir = get_thumbnails_dir(&app, &project_id);
+    let thumbnails_dir = get_thumbnails_dir(app, project_id);
     fs::create_dir_all(&thumbnails_dir).map_err(|e| format!("Failed to create thumbnails dir: {}", e))?;
 
-    // Load existing project to check for duplicates
-    let projects_dir = get_projects_dir(&app);
-    let project_path = projects_dir.join(format!("{}.json", project_id));
-    let existing_filenames: Vec<String> = if let Ok(contents) = fs::read_to_string(&project_path) {
-        if let Ok(project) = serde_json::from_str::<Project>(&contents) {
-            project.media_pool.iter().map(|m| m.file_name.clone()).collect()
-        } else {
-            vec![]
-        }
-    } else {
-        vec![]
-    };
+    // Existing names, to skip duplicates before reading any file headers.
+    // An unlocked snapshot: the authoritative check repeats under the lock.
+    let existing_filenames: HashSet<String> = read_project(&project_path(app, project_id))
+        .map(|p| media_file_names(&p))
+        .unwrap_or_default();
 
     // Collect all image files (handles both files and directories)
     let image_files = collect_image_files(file_paths);
 
     let mut media_items: Vec<MediaItem> = vec![];
-    let mut thumbnail_jobs: Vec<ThumbnailJob> = vec![];
 
     for source_path in image_files {
         let file_name = source_path
@@ -72,8 +80,6 @@ pub fn import_media_files(
             continue;
         }
 
-        let media_id = Uuid::new_v4().to_string();
-
         // Get image dimensions without loading full image into memory
         let (width, height) = get_image_dimensions(&source_path).unwrap_or((1080, 1080));
 
@@ -82,18 +88,9 @@ pub fn import_media_files(
             .map(|m| m.len())
             .unwrap_or(0);
 
-        // Queue thumbnail generation for background processing
-        let thumb_filename = format!("{}.jpg", media_id);
-        let thumb_path = thumbnails_dir.join(&thumb_filename);
-        thumbnail_jobs.push(ThumbnailJob {
-            media_id: media_id.clone(),
-            source_path: source_path.clone(),
-            thumb_path,
-        });
-
         // Store reference to original file path (no copying)
         media_items.push(MediaItem {
-            id: media_id,
+            id: Uuid::new_v4().to_string(),
             file_name,
             file_path: source_path.to_string_lossy().to_string(),
             thumbnail_path: None,
@@ -103,20 +100,41 @@ pub fn import_media_files(
         });
     }
 
-    // Update the project's media pool immediately (without thumbnails)
-    let project_path_clone = project_path.clone();
+    // Update the project's media pool immediately (without thumbnails).
+    // Re-checks duplicates against the file as it is now: another import
+    // may have landed since the snapshot above.
     if !media_items.is_empty() {
-        if let Ok(contents) = fs::read_to_string(&project_path) {
-            if let Ok(mut project) = serde_json::from_str::<Project>(&contents) {
-                project.media_pool.extend(media_items.clone());
-                project.updated_at = Utc::now();
-
-                if let Ok(json) = serde_json::to_string_pretty(&project) {
-                    let _ = write_atomic(&project_path, &json);
-                }
+        let candidates = media_items.clone();
+        let persisted = modify_project(app, project_id, move |project| {
+            let names = media_file_names(project);
+            let fresh: Vec<MediaItem> =
+                candidates.into_iter().filter(|m| !names.contains(&m.file_name)).collect();
+            if fresh.is_empty() {
+                return Ok(None); // all duplicates by now: nothing to write
             }
+            project.media_pool.extend(fresh.iter().cloned());
+            project.updated_at = Utc::now();
+            Ok(Some(fresh))
+        });
+        match persisted {
+            Ok(Some(fresh)) => media_items = fresh,
+            Ok(None) => media_items.clear(),
+            // As before: an unreadable project still returns the items so
+            // the frontend can add them; its next save persists them.
+            Err(e) => log::warn!("Import could not update project {}: {}", project_id, e),
         }
     }
+
+    let thumbnail_jobs: Vec<ThumbnailJob> = media_items
+        .iter()
+        .map(|m| ThumbnailJob {
+            media_id: m.id.clone(),
+            source_path: PathBuf::from(&m.file_path),
+            thumb_path: thumbnails_dir.join(format!("{}.jpg", m.id)),
+        })
+        .collect();
+    let project_path_clone = project_path(app, project_id);
+    let project_id_owned = project_id.to_string();
 
     // Background thumbnail pipeline. Two phases over the same job list:
     //   1. FAST pass — tiny (256px) thumbnails with a cheap sampler, so
@@ -137,7 +155,7 @@ pub fn import_media_files(
 
             let (tx, rx) = mpsc::channel::<ThumbnailUpdate>();
 
-            let producer_project_path = project_path_clone.clone();
+            let producer_project_path = project_path_clone;
             let producer = std::thread::spawn(move || {
                 // Deleting media mid-import voids its job: skip before the
                 // expensive decode.
@@ -155,9 +173,7 @@ pub fn import_media_files(
                 // they are still honoured: the writer below discards results
                 // whose media has vanished and removes the orphaned file.
                 let live_media_ids = || -> std::collections::HashSet<String> {
-                    fs::read_to_string(&producer_project_path)
-                        .ok()
-                        .and_then(|c| serde_json::from_str::<Project>(&c).ok())
+                    read_project(&producer_project_path)
                         .map(|p| p.media_pool.into_iter().map(|m| m.id).collect())
                         .unwrap_or_default()
                 };
@@ -207,11 +223,7 @@ pub fn import_media_files(
 
             // Coalescing writer: batch results that arrive within 150ms so
             // a large import doesn't rewrite the project file per image.
-            loop {
-                let first = match rx.recv() {
-                    Ok(v) => v,
-                    Err(_) => break,
-                };
+            while let Ok(first) = rx.recv() {
                 let mut batch = vec![first];
                 let deadline = Instant::now() + Duration::from_millis(150);
                 while let Some(remaining) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) {
@@ -221,30 +233,30 @@ pub fn import_media_files(
                     }
                 }
 
-                if let Ok(contents) = fs::read_to_string(&project_path_clone) {
-                    if let Ok(mut project) = serde_json::from_str::<Project>(&contents) {
-                        let mut applied: Vec<ThumbnailUpdate> = vec![];
-                        for update in batch {
-                            if let Some(media) = project
-                                .media_pool
-                                .iter_mut()
-                                .find(|m| m.id == update.media_id)
-                            {
-                                media.thumbnail_path = Some(update.thumbnail_path.clone());
-                                applied.push(update);
-                            } else {
-                                // Media deleted while its thumbnail was in
-                                // flight — void the job's output.
-                                let _ = fs::remove_file(&update.thumbnail_path);
-                            }
+                let announced = batch.clone();
+                let applied = modify_project(&app_handle, &project_id_owned, |project| {
+                    let mut applied: Vec<ThumbnailUpdate> = vec![];
+                    for update in batch {
+                        if let Some(media) = project
+                            .media_pool
+                            .iter_mut()
+                            .find(|m| m.id == update.media_id)
+                        {
+                            media.thumbnail_path = Some(update.thumbnail_path.clone());
+                            applied.push(update);
                         }
-                        if !applied.is_empty() {
-                            if let Ok(json) = serde_json::to_string_pretty(&project) {
-                                let _ = write_atomic(&project_path_clone, &json);
-                            }
-                            let _ = app_handle.emit("thumbnails-ready", applied);
-                        }
+                        // Media missing from the saved pool: deleted mid-import,
+                        // OR a save from a frontend copy that predates the
+                        // import (the pool lists it again on the next save).
+                        // The two can't be told apart here, so the thumbnail
+                        // file is kept either way.
                     }
+                    Ok(if applied.is_empty() { None } else { Some(applied) })
+                });
+                // Announce the whole batch: the frontend may hold media the
+                // saved pool doesn't list yet, and ignores ids it doesn't know.
+                if applied.is_ok() {
+                    let _ = app_handle.emit("thumbnails-ready", announced);
                 }
             }
 
@@ -256,51 +268,25 @@ pub fn import_media_files(
 }
 
 #[command]
-pub fn delete_media(
-    app: AppHandle,
-    project_id: String,
-    media_id: String,
-) -> Result<Project, String> {
-    let projects_dir = get_projects_dir(&app);
-    let project_path = projects_dir.join(format!("{}.json", project_id));
-
-    let contents = fs::read_to_string(&project_path)
-        .map_err(|e| format!("Failed to read project: {}", e))?;
-
-    let mut project: Project =
-        serde_json::from_str(&contents).map_err(|e| format!("Failed to parse project: {}", e))?;
-
-    // Find and remove the media item (only delete thumbnail, not original file)
-    if let Some(media_item) = project.media_pool.iter().find(|m| m.id == media_id) {
-        // Delete the thumbnail if it exists (original file is kept)
-        if let Some(ref thumb_path) = media_item.thumbnail_path {
-            let thumb_file = PathBuf::from(thumb_path);
-            if thumb_file.exists() {
-                let _ = fs::remove_file(&thumb_file);
-            }
-        }
-    }
-
-    project.media_pool.retain(|m| m.id != media_id);
-    project.updated_at = Utc::now();
-
-    let json = serde_json::to_string_pretty(&project)
-        .map_err(|e| format!("Failed to serialize project: {}", e))?;
-    write_atomic(&project_path, &json)?;
-
-    Ok(project)
-}
-
-#[command]
 pub fn check_media_exists(file_path: String) -> bool {
     PathBuf::from(&file_path).exists()
 }
 
 #[command]
-pub fn relink_media(
+pub async fn relink_media(
     app: AppHandle,
     project_id: String,
     media_id: String,
+    new_file_path: String,
+) -> Result<Project, String> {
+    validate_project_id(&project_id)?;
+    run_blocking(move || relink_one(&app, &project_id, &media_id, new_file_path)).await
+}
+
+fn relink_one(
+    app: &AppHandle,
+    project_id: &str,
+    media_id: &str,
     new_file_path: String,
 ) -> Result<Project, String> {
     let new_path = PathBuf::from(&new_file_path);
@@ -312,83 +298,87 @@ pub fn relink_media(
         return Err("File is not a supported image format".to_string());
     }
 
-    let projects_dir = get_projects_dir(&app);
-    let project_path = projects_dir.join(format!("{}.json", project_id));
-    let thumbnails_dir = get_thumbnails_dir(&app, &project_id);
-
-    let contents = fs::read_to_string(&project_path)
-        .map_err(|e| format!("Failed to read project: {}", e))?;
-
-    let mut project: Project =
-        serde_json::from_str(&contents).map_err(|e| format!("Failed to parse project: {}", e))?;
-
-    // Find the media item to relink
-    let media_item = project
-        .media_pool
-        .iter_mut()
-        .find(|m| m.id == media_id)
-        .ok_or("Media item not found")?;
-
-    // Get new dimensions from the new file location
+    // File reads happen before taking the project's lock.
     let (width, height) = get_image_dimensions(&new_path).unwrap_or((1080, 1080));
     let new_size = fs::metadata(&new_path).map(|m| m.len()).unwrap_or(0);
 
-    // Update media item to point to new location (no file copying)
-    media_item.file_path = new_file_path;
-    media_item.width = width;
-    media_item.height = height;
-    media_item.file_size = new_size;
+    let project = modify_project(app, project_id, |project| {
+        // Find the media item to relink
+        let media_item = project
+            .media_pool
+            .iter_mut()
+            .find(|m| m.id == media_id)
+            .ok_or("Media item not found")?;
 
-    // Delete old thumbnail if exists
-    if let Some(ref thumb_path) = media_item.thumbnail_path {
-        let _ = fs::remove_file(thumb_path);
-    }
+        // Update media item to point to new location (no file copying)
+        media_item.file_path = new_file_path;
+        media_item.width = width;
+        media_item.height = height;
+        media_item.file_size = new_size;
 
-    // Clear thumbnail path - will be regenerated in background
-    media_item.thumbnail_path = None;
+        // Delete old thumbnail if exists (an app-data thumbnail, never the
+        // user's original).
+        if let Some(ref thumb_path) = media_item.thumbnail_path {
+            let _ = fs::remove_file(thumb_path);
+        }
 
-    project.updated_at = Utc::now();
+        // Clear thumbnail path - will be regenerated in background
+        media_item.thumbnail_path = None;
 
-    let json = serde_json::to_string_pretty(&project)
-        .map_err(|e| format!("Failed to serialize project: {}", e))?;
-    write_atomic(&project_path, &json)?;
+        project.updated_at = Utc::now();
+        Ok(Some(project.clone()))
+    })?
+    .ok_or("Failed to relink media")?;
 
     // Generate new thumbnail in background
-    let thumb_filename = format!("{}.jpg", media_id);
-    let thumb_path = thumbnails_dir.join(&thumb_filename);
-    let project_path_clone = project_path.clone();
-    let media_id_clone = media_id.clone();
-    let app_handle = app.clone();
-
-    std::thread::spawn(move || {
-        fs::create_dir_all(&thumbnails_dir).ok();
-
-        if let Ok(_) = generate_thumbnail(&new_path, &thumb_path) {
-            // Update project with thumbnail path
-            if let Ok(contents) = fs::read_to_string(&project_path_clone) {
-                if let Ok(mut project) = serde_json::from_str::<Project>(&contents) {
-                    if let Some(media) = project.media_pool.iter_mut().find(|m| m.id == media_id_clone) {
-                        media.thumbnail_path = Some(thumb_path.to_string_lossy().to_string());
-                    }
-
-                    if let Ok(json) = serde_json::to_string_pretty(&project) {
-                        let _ = write_atomic(&project_path_clone, &json);
-                    }
-
-                    // Notify frontend
-                    let _ = app_handle.emit(
-                        "thumbnails-ready",
-                        vec![ThumbnailUpdate {
-                            media_id: media_id_clone.clone(),
-                            thumbnail_path: thumb_path.to_string_lossy().to_string(),
-                        }],
-                    );
-                }
-            }
-        }
-    });
+    let thumbnails_dir = get_thumbnails_dir(app, project_id);
+    let thumb_path = thumbnails_dir.join(format!("{}.jpg", media_id));
+    spawn_relink_thumbnails(
+        app.clone(),
+        project_id.to_string(),
+        thumbnails_dir,
+        vec![(media_id.to_string(), new_path, thumb_path)],
+    );
 
     Ok(project)
+}
+
+/// Render relinked media's thumbnails in the background, then record the
+/// paths in one locked write and announce them in one event.
+fn spawn_relink_thumbnails(
+    app: AppHandle,
+    project_id: String,
+    thumbnails_dir: PathBuf,
+    jobs: Vec<(String, PathBuf, PathBuf)>,
+) {
+    if jobs.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        fs::create_dir_all(&thumbnails_dir).ok();
+        let rendered: Vec<ThumbnailUpdate> = jobs
+            .iter()
+            .filter(|(_, src, thumb)| generate_thumbnail(src, thumb).is_ok())
+            .map(|(media_id, _, thumb)| ThumbnailUpdate {
+                media_id: media_id.clone(),
+                thumbnail_path: thumb.to_string_lossy().to_string(),
+            })
+            .collect();
+        if rendered.is_empty() {
+            return;
+        }
+        let saved = modify_project(&app, &project_id, |project| {
+            for update in &rendered {
+                if let Some(m) = project.media_pool.iter_mut().find(|m| m.id == update.media_id) {
+                    m.thumbnail_path = Some(update.thumbnail_path.clone());
+                }
+            }
+            Ok(Some(()))
+        });
+        if saved.is_ok() {
+            let _ = app.emit("thumbnails-ready", rendered);
+        }
+    });
 }
 
 // =============== Bulk relink ===============
@@ -442,25 +432,33 @@ fn walk_images_capped(root: &PathBuf, max_depth: usize, out: &mut Vec<PathBuf>) 
 }
 
 #[command]
-pub fn bulk_relink_media(
+pub async fn bulk_relink_media(
     app: AppHandle,
     project_id: String,
     media_ids: Vec<String>,
     scan_paths: Vec<String>,
     max_depth: usize,
 ) -> Result<BulkRelinkResponse, String> {
-    let projects_dir = get_projects_dir(&app);
-    let project_path = projects_dir.join(format!("{}.json", project_id));
-    let thumbnails_dir = get_thumbnails_dir(&app, &project_id);
+    validate_project_id(&project_id)?;
+    run_blocking(move || bulk_relink(&app, &project_id, &media_ids, &scan_paths, max_depth)).await
+}
 
-    let contents = fs::read_to_string(&project_path)
-        .map_err(|e| format!("Failed to read project: {}", e))?;
-    let mut project: Project =
-        serde_json::from_str(&contents).map_err(|e| format!("Failed to parse project: {}", e))?;
+fn bulk_relink(
+    app: &AppHandle,
+    project_id: &str,
+    media_ids: &[String],
+    scan_paths: &[String],
+    max_depth: usize,
+) -> Result<BulkRelinkResponse, String> {
+    let thumbnails_dir = get_thumbnails_dir(app, project_id);
+
+    // Matching works from an unlocked snapshot (the directory scan can take
+    // seconds); only the final apply holds the project's lock.
+    let project: Project = read_project(&project_path(app, project_id))?;
 
     // Phase 1: walk the scan paths to gather all candidate image files.
     let mut candidates: Vec<PathBuf> = Vec::new();
-    for p in &scan_paths {
+    for p in scan_paths {
         let path = PathBuf::from(p);
         walk_images_capped(&path, max_depth, &mut candidates);
     }
@@ -493,7 +491,7 @@ pub fn bulk_relink_media(
     let mut results: Vec<RelinkResult> = Vec::new();
     let mut to_apply: Vec<(String, String, u64, u32, u32)> = Vec::new(); // (media_id, new_path, new_size, w, h)
 
-    for media_id in &media_ids {
+    for media_id in media_ids {
         let Some(media) = project.media_pool.iter().find(|m| m.id == *media_id) else {
             results.push(RelinkResult::NotFound { media_id: media_id.clone() });
             continue;
@@ -636,73 +634,71 @@ pub fn bulk_relink_media(
         results.push(RelinkResult::NotFound { media_id: media_id.clone() });
     }
 
-    // Phase 3: apply all confirmed relinks, then persist.
-    let mut thumb_jobs: Vec<(String, PathBuf, PathBuf)> = Vec::new();
-    for (media_id, new_path, new_size, w, h) in &to_apply {
-        if let Some(m) = project.media_pool.iter_mut().find(|m| m.id == *media_id) {
-            // Delete old thumb (will regenerate from new source)
-            if let Some(ref t) = m.thumbnail_path {
-                let _ = fs::remove_file(t);
+    // Phase 3: apply all confirmed relinks to the file as it is NOW, then persist.
+    let project = modify_project(app, project_id, |project| {
+        for (media_id, new_path, new_size, w, h) in &to_apply {
+            if let Some(m) = project.media_pool.iter_mut().find(|m| m.id == *media_id) {
+                // Delete old thumb (an app-data file; regenerated from the new source)
+                if let Some(ref t) = m.thumbnail_path {
+                    let _ = fs::remove_file(t);
+                }
+                m.file_path = new_path.clone();
+                m.file_size = *new_size;
+                m.width = *w;
+                m.height = *h;
+                m.thumbnail_path = None;
             }
-            m.file_path = new_path.clone();
-            m.file_size = *new_size;
-            m.width = *w;
-            m.height = *h;
-            m.thumbnail_path = None;
-            let thumb_filename = format!("{}.jpg", media_id);
-            let thumb_path = thumbnails_dir.join(&thumb_filename);
-            thumb_jobs.push((media_id.clone(), PathBuf::from(new_path), thumb_path));
         }
-    }
-    project.updated_at = Utc::now();
-
-    let json = serde_json::to_string_pretty(&project)
-        .map_err(|e| format!("Failed to serialize project: {}", e))?;
-    write_atomic(&project_path, &json)?;
+        project.updated_at = Utc::now();
+        Ok(Some(project.clone()))
+    })?
+    .ok_or("Failed to relink media")?;
 
     // Regenerate thumbnails in the background; emit one event when all done.
-    if !thumb_jobs.is_empty() {
-        let project_path_clone = project_path.clone();
-        let thumbnails_dir_clone = thumbnails_dir.clone();
-        let app_handle = app.clone();
-        std::thread::spawn(move || {
-            fs::create_dir_all(&thumbnails_dir_clone).ok();
-            let mut updates: Vec<ThumbnailUpdate> = vec![];
-            for (media_id, src, thumb) in &thumb_jobs {
-                if generate_thumbnail(src, thumb).is_ok() {
-                    if let Ok(contents) = fs::read_to_string(&project_path_clone) {
-                        if let Ok(mut p) = serde_json::from_str::<Project>(&contents) {
-                            if let Some(m) = p.media_pool.iter_mut().find(|m| m.id == *media_id) {
-                                m.thumbnail_path = Some(thumb.to_string_lossy().to_string());
-                            }
-                            if let Ok(j) = serde_json::to_string_pretty(&p) {
-                                let _ = write_atomic(&project_path_clone, &j);
-                            }
-                            updates.push(ThumbnailUpdate {
-                                media_id: media_id.clone(),
-                                thumbnail_path: thumb.to_string_lossy().to_string(),
-                            });
-                        }
-                    }
-                }
-            }
-            let _ = app_handle.emit("thumbnails-ready", updates);
-        });
-    }
+    let thumb_jobs: Vec<(String, PathBuf, PathBuf)> = to_apply
+        .iter()
+        .filter(|(media_id, ..)| project.media_pool.iter().any(|m| m.id == *media_id))
+        .map(|(media_id, new_path, ..)| {
+            (media_id.clone(), PathBuf::from(new_path), thumbnails_dir.join(format!("{}.jpg", media_id)))
+        })
+        .collect();
+    spawn_relink_thumbnails(app.clone(), project_id.to_string(), thumbnails_dir, thumb_jobs);
 
     Ok(BulkRelinkResponse { project, results, scanned_count })
+}
+
+/// An id that is joined into a file name must stay a single plain name.
+fn validate_file_stem(id: &str) -> Result<(), String> {
+    let is_safe = !id.is_empty() && !id.contains(['/', '\\']) && !id.contains("..");
+    if is_safe { Ok(()) } else { Err(format!("Invalid element id: {}", id)) }
 }
 
 /// Embed an image asset for a canvas element
 /// Copies the source image to the project's assets folder and returns the asset path
 #[command]
-pub fn embed_element_asset(
+pub async fn embed_element_asset(
     app: AppHandle,
     project_id: String,
     element_id: String,
     source_file_path: String,
 ) -> Result<String, String> {
-    let source_path = PathBuf::from(&source_file_path);
+    validate_project_id(&project_id)?;
+    validate_file_stem(&element_id)?;
+    run_blocking(move || {
+        // Shared with other writers, exclusive with the orphaned-asset sweep.
+        let _gate = asset_gate().read().unwrap_or_else(|p| p.into_inner());
+        copy_into_assets(&app, &project_id, &element_id, &source_file_path)
+    })
+    .await
+}
+
+fn copy_into_assets(
+    app: &AppHandle,
+    project_id: &str,
+    element_id: &str,
+    source_file_path: &str,
+) -> Result<String, String> {
+    let source_path = PathBuf::from(source_file_path);
     if !source_path.exists() {
         return Err("Source file does not exist".to_string());
     }
@@ -712,7 +708,7 @@ pub fn embed_element_asset(
     }
 
     // Create assets directory for this project
-    let assets_dir = get_assets_dir(&app, &project_id);
+    let assets_dir = get_assets_dir(app, project_id);
     fs::create_dir_all(&assets_dir)
         .map_err(|e| format!("Failed to create assets directory: {}", e))?;
 
@@ -726,6 +722,12 @@ pub fn embed_element_asset(
     let asset_filename = format!("{}.{}", element_id, extension);
     let asset_path = assets_dir.join(&asset_filename);
 
+    // Copying an asset onto itself (re-embedding from an element's own
+    // asset) would truncate it; it is already where it needs to be.
+    if source_path == asset_path {
+        return Ok(asset_path.to_string_lossy().to_string());
+    }
+
     // Copy the source file to the assets directory
     fs::copy(&source_path, &asset_path)
         .map_err(|e| format!("Failed to copy image to assets: {}", e))?;
@@ -733,27 +735,68 @@ pub fn embed_element_asset(
     Ok(asset_path.to_string_lossy().to_string())
 }
 
-/// Delete an element's embedded asset file
+/// Delete an element's embedded asset file. Only ever a file inside the
+/// project's own assets folder — never a user's original.
 #[command]
-pub fn delete_element_asset(
+pub async fn delete_element_asset(
     app: AppHandle,
     project_id: String,
     asset_path: String,
 ) -> Result<(), String> {
-    let path = PathBuf::from(&asset_path);
+    validate_project_id(&project_id)?;
+    run_blocking(move || {
+        let path = PathBuf::from(&asset_path);
+        let assets_dir = get_assets_dir(&app, &project_id);
+        if !is_inside_dir(&path, &assets_dir) {
+            return Err("Invalid asset path".to_string());
+        }
+        let _gate = asset_gate().read().unwrap_or_else(|p| p.into_inner());
+        // Under the project's lock: no save can land between the check and
+        // the delete.
+        with_project_lock(&project_id, || {
+            if is_referenced_on_disk(&project_path(&app, &project_id), &path) {
+                log::info!("Kept asset still used by the saved project: {}", path.display());
+                return Ok(());
+            }
+            // symlink_metadata: a symlink is removed as a link, never followed.
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() => {
+                    fs::remove_file(&path).map_err(|e| format!("Failed to delete asset: {}", e))
+                }
+                Ok(_) => Err("Invalid asset path".to_string()),
+                Err(_) => Ok(()),
+            }
+        })
+    })
+    .await
+}
 
-    // Verify the asset is within the project's assets directory (security check)
-    let assets_dir = get_assets_dir(&app, &project_id);
-    if !path.starts_with(&assets_dir) {
-        return Err("Invalid asset path".to_string());
-    }
+/// Whether the saved project mentions this asset's file name anywhere. The
+/// frontend decides an asset is unused from its in-memory state; if the save
+/// carrying that state failed, the file on disk still uses it. A missing
+/// project file (deleted project) references nothing; an unreadable one is
+/// treated as referencing everything.
+fn is_referenced_on_disk(project_file: &std::path::Path, asset: &std::path::Path) -> bool {
+    let Some(name) = asset.file_name().map(|n| n.to_string_lossy().to_string()) else {
+        return true;
+    };
+    let contents = match fs::read_to_string(project_file) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) else { return true };
+    let mut names = HashSet::new();
+    crate::commands::asset_sweep::collect_names(&value, &mut names);
+    names.contains(&name)
+}
 
-    if path.exists() {
-        fs::remove_file(&path)
-            .map_err(|e| format!("Failed to delete asset: {}", e))?;
-    }
-
-    Ok(())
+/// `path` is a direct child of `dir` — no `..`, no nested folders.
+fn is_inside_dir(path: &std::path::Path, dir: &std::path::Path) -> bool {
+    path.parent() == Some(dir)
+        && path
+            .file_name()
+            .is_some_and(|n| n != ".." && n != ".")
 }
 
 #[command]

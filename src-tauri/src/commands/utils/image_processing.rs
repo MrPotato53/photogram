@@ -37,7 +37,7 @@ pub fn generate_thumbnail_fast(source_path: &PathBuf, thumb_path: &PathBuf) -> R
 }
 
 /// Generate a thumbnail for the media pool. Resizes the largest side to
-/// THUMBNAIL_MAX_SIDE preserving aspect ratio. JPEG quality 85.
+/// THUMBNAIL_MAX_SIDE preserving aspect ratio. JPEG quality 75 (encoder default).
 pub fn generate_thumbnail(source_path: &PathBuf, thumb_path: &PathBuf) -> Result<(), String> {
     use image::imageops::FilterType;
 
@@ -45,14 +45,17 @@ pub fn generate_thumbnail(source_path: &PathBuf, thumb_path: &PathBuf) -> Result
     let img = image::open(source_path)
         .map_err(|e| format!("Failed to open image: {}", e))?;
 
-    // Get EXIF orientation and apply it
-    let orientation = get_exif_orientation(source_path).unwrap_or(1);
-    let img = apply_exif_orientation(img, orientation);
-
     // Resize so the larger side equals THUMBNAIL_MAX_SIDE, preserving aspect.
+    // Done BEFORE applying EXIF orientation: the bounding box is square, so
+    // the output size is identical under a 90° swap, and rotating/flipping
+    // the ~1MP thumbnail is far cheaper than the full-size raster.
     let thumb = img.resize(THUMBNAIL_MAX_SIDE, THUMBNAIL_MAX_SIDE, FilterType::Lanczos3);
 
-    // Save as JPEG with quality 85
+    let orientation = get_exif_orientation(source_path).unwrap_or(1);
+    let thumb = apply_exif_orientation(thumb, orientation);
+
+    // Saved as JPEG via `DynamicImage::save`, which uses the encoder's
+    // default quality (75).
     thumb.save(thumb_path)
         .map_err(|e| format!("Failed to save thumbnail: {}", e))?;
 
@@ -104,7 +107,7 @@ pub fn get_image_dimensions(path: &PathBuf) -> Option<(u32, u32)> {
 
     // Check EXIF orientation - orientations 5-8 require swapping width/height
     let orientation = get_exif_orientation(path).unwrap_or(1);
-    if orientation >= 5 && orientation <= 8 {
+    if (5..=8).contains(&orientation) {
         Some((height, width)) // Swap for rotated images
     } else {
         Some((width, height))

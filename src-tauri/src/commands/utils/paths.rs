@@ -55,3 +55,14 @@ pub fn get_project_thumbnail_path(app: &AppHandle, project_id: &str) -> PathBuf 
         .join("project_thumbnails")
         .join(format!("{}.jpg", project_id))
 }
+
+/// Project ids are UUIDs. Refuse anything else so an id can never walk out
+/// of the app data directory when it is joined onto a path.
+pub fn validate_project_id(id: &str) -> Result<(), String> {
+    let is_safe = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if is_safe {
+        Ok(())
+    } else {
+        Err(format!("Invalid project id: {}", id))
+    }
+}

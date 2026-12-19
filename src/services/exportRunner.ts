@@ -1,6 +1,13 @@
 import { v4 as uuidv4 } from 'uuid';
 import type { Project } from '../types';
-import { exportSlides, showInFolder, type ExportOptions } from './tauri';
+import {
+  abortExport,
+  beginExport,
+  commitExport,
+  showInFolder,
+  writeExportSlide,
+  type ExportOptions,
+} from './tauri';
 import { acquireProjectHold } from './projectSessions';
 import { createSlideRenderer, type SlideRenderer } from '../utils/offscreenSlideRenderer';
 import { useTaskStore, type UserTask } from '../stores/taskStore';
@@ -14,6 +21,11 @@ import { useTaskStore, type UserTask } from '../stores/taskStore';
  * leak into the output. The export holds its project in memory until it
  * finishes, and shows in the task tray with a Cancel button so a stuck one is
  * never invisible or unstoppable.
+ *
+ * Slides stream to the backend one at a time as raw image bytes: slide N+1
+ * renders while slide N is written, and only one or two slides are ever in
+ * memory. They land in a staging folder and move into the output folder in
+ * one final step, so a cancel or failure leaves no partial set behind.
  */
 
 const DONE_DISMISS_MS = 2500;
@@ -50,27 +62,37 @@ function throwIfCancelled(signal: AbortSignal): void {
   if (signal.aborted) throw new ExportCancelled();
 }
 
-async function renderAll(
+/**
+ * Render each slide and stage it. At most one write is in flight: the next
+ * slide renders meanwhile, but never runs ahead by more than one.
+ */
+async function renderAndStage(
   taskId: string,
+  exportId: string,
   renderer: SlideRenderer,
-  slideIndices: number[],
   options: ExportOptions,
   signal: AbortSignal
-): Promise<string[]> {
-  const images: string[] = [];
-  for (let i = 0; i < slideIndices.length; i++) {
+): Promise<void> {
+  const renderOptions = {
+    pixelRatio: options.pixelRatio,
+    format: options.format,
+    quality: options.quality,
+  };
+  let pendingWrite: Promise<void> | null = null;
+  for (let position = 0; position < options.slideIndices.length; position++) {
     await yieldToBrowser();
     throwIfCancelled(signal);
-    images.push(
-      renderer.render(slideIndices[i], {
-        pixelRatio: options.pixelRatio,
-        format: options.format,
-        quality: options.quality,
-      })
-    );
-    update(taskId, { current: i + 1, lastProgressAt: Date.now() });
+    const blob = await renderer.renderBlob(options.slideIndices[position], renderOptions);
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    if (pendingWrite) await pendingWrite;
+    throwIfCancelled(signal);
+    pendingWrite = writeExportSlide(exportId, position, options.format, bytes);
+    // Surfaced by the await above or below; don't report it as unhandled
+    // while the next slide renders.
+    pendingWrite.catch(() => undefined);
+    update(taskId, { current: position + 1, lastProgressAt: Date.now() });
   }
-  return images;
+  if (pendingWrite) await pendingWrite;
 }
 
 async function run(
@@ -83,6 +105,7 @@ async function run(
   controllers.set(taskId, controller);
   const release = acquireProjectHold(project.id);
   let renderer: SlideRenderer | null = null;
+  let exportId: string | null = null;
 
   try {
     renderer = await createSlideRenderer(project, 'full');
@@ -96,16 +119,17 @@ async function run(
     }
 
     update(taskId, { phase: 'rendering', lastProgressAt: Date.now() });
-    const images = await renderAll(taskId, renderer, slideIndices, options, controller.signal);
-    // Release the stage before the (possibly long) disk write.
+    exportId = await beginExport(options.outputFolder);
+    await renderAndStage(taskId, exportId, renderer, { ...options, slideIndices }, controller.signal);
     renderer.destroy();
     renderer = null;
 
-    // Last point a cancel takes effect: once files start being written,
-    // finishing is better than leaving a partial set behind.
+    // Last point a cancel takes effect: the commit only moves staged files
+    // into place, and finishing it beats leaving a partial set behind.
     throwIfCancelled(controller.signal);
     update(taskId, { phase: 'saving', lastProgressAt: Date.now() });
-    const filePaths = await exportSlides(options, images);
+    const filePaths = await commitExport(exportId, { ...options, slideIndices });
+    exportId = null;
 
     update(taskId, { phase: 'done', lastProgressAt: Date.now() });
     dismissLater(taskId, DONE_DISMISS_MS);
@@ -127,6 +151,12 @@ async function run(
     });
   } finally {
     renderer?.destroy();
+    // Cancelled or failed before the commit: drop what was staged.
+    if (exportId) {
+      await abortExport(exportId).catch((error: unknown) => {
+        console.error('Failed to clean up a cancelled export:', error);
+      });
+    }
     controllers.delete(taskId);
     release();
   }
@@ -151,9 +181,10 @@ export function startExport(project: Project, slideIndices: number[], options: E
 }
 
 /**
- * Stop an export. Before the files are written this aborts it. Once the
- * write has started it can't be interrupted, so the task is just hidden —
- * its project hold is still released when the write returns.
+ * Stop an export. Until the final commit this aborts it and nothing is
+ * written. The commit (moving staged files into place) can't be
+ * interrupted, so then the task is just hidden — its project hold is still
+ * released when the commit returns.
  */
 export function cancelExport(taskId: string): void {
   const task = useTaskStore.getState().tasks.find((t) => t.id === taskId);

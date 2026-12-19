@@ -4,10 +4,10 @@ mod models;
 use tauri::{Emitter, Manager};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use commands::{
-    bulk_relink_media, check_media_exists, create_project, delete_element_asset, delete_media,
-    delete_project, delete_template, embed_element_asset, export_slides, get_all_projects,
+    bulk_relink_media, cancel_quit, check_media_exists, finish_quit, create_project, delete_element_asset,
+    delete_project, delete_template, embed_element_asset, begin_export, write_export_slide, commit_export, abort_export, get_all_projects,
     get_preferences, get_project, get_templates, import_media_files, relink_media, rename_project,
-    reorder_templates, replace_templates, restore_project, sample_screen_color, save_preferences, save_project_thumbnail, save_template, show_in_folder,
+    reorder_templates, replace_templates, restore_project, sample_screen_color, sweep_orphaned_assets, save_preferences, save_project_thumbnail, save_template, show_in_folder,
     update_project,
 };
 
@@ -37,6 +37,8 @@ pub fn run() {
             // Deleted projects wait in the trash only while an undo could
             // still bring them back, and undo history doesn't survive a restart.
             commands::project_trash::purge_project_trash(app.handle());
+            // No export survives a restart: drop anything a crash left staged.
+            commands::export::clear_export_staging(app.handle());
 
             // Build native menu. On macOS the first submenu becomes the app
             // menu (named after the bundle). On other platforms the menu
@@ -48,6 +50,12 @@ pub fn run() {
                 .accelerator("CmdOrCtrl+/")
                 .build(handle)?;
 
+            // Our own Quit, not the predefined one: that ends the process
+            // without asking the frontend to write pending saves first.
+            let quit_item = MenuItemBuilder::with_id("quit", "Quit Photogram")
+                .accelerator("CmdOrCtrl+Q")
+                .build(handle)?;
+
             let app_submenu = SubmenuBuilder::new(handle, "Photogram")
                 .item(&PredefinedMenuItem::about(handle, None, None)?)
                 .separator()
@@ -57,7 +65,7 @@ pub fn run() {
                 .item(&PredefinedMenuItem::hide_others(handle, None)?)
                 .item(&PredefinedMenuItem::show_all(handle, None)?)
                 .separator()
-                .item(&PredefinedMenuItem::quit(handle, None)?)
+                .item(&quit_item)
                 .build()?;
 
             let edit_submenu = SubmenuBuilder::new(handle, "Edit")
@@ -83,8 +91,12 @@ pub fn run() {
             // Bridge menu clicks → frontend. The webview listens for this
             // event and opens the Keyboard Shortcuts modal.
             app.on_menu_event(move |app, event| {
-                if event.id().as_ref() == "open_shortcuts" {
-                    let _ = app.emit("menu:open-shortcuts", ());
+                match event.id().as_ref() {
+                    "open_shortcuts" => {
+                        let _ = app.emit("menu:open-shortcuts", ());
+                    }
+                    "quit" => commands::quit::request_quit(app),
+                    _ => {}
                 }
             });
 
@@ -99,7 +111,6 @@ pub fn run() {
             rename_project,
             save_project_thumbnail,
             import_media_files,
-            delete_media,
             get_preferences,
             save_preferences,
             show_in_folder,
@@ -114,9 +125,38 @@ pub fn run() {
             reorder_templates,
             replace_templates,
             restore_project,
-            export_slides,
+            begin_export,
+            write_export_slide,
+            commit_export,
+            abort_export,
             sample_screen_color,
+            sweep_orphaned_assets,
+            finish_quit,
+            cancel_quit,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        // Closing the (only) window quits: save first.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if !commands::quit::is_exiting() {
+                    api.prevent_close();
+                    commands::quit::request_quit(window.app_handle());
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            // The last window is being destroyed by something other than
+            // our close handler: save first. `code` is None only for that,
+            // never for our own exit(). Note: macOS Dock Quit and logout
+            // terminate without raising this (tao has no
+            // applicationShouldTerminate), so the frontend also flushes
+            // pending saves when the window blurs or hides.
+            if let tauri::RunEvent::ExitRequested { api, code: None, .. } = event {
+                if !commands::quit::is_exiting() {
+                    api.prevent_exit();
+                    commands::quit::request_quit(app);
+                }
+            }
+        });
 }

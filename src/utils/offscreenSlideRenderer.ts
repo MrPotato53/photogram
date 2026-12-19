@@ -1,6 +1,6 @@
 import Konva from 'konva';
 import { convertFileSrc } from '@tauri-apps/api/core';
-import type { Element, Project } from '../types';
+import type { Element, MediaItem, Project } from '../types';
 import { planPhotoDraw } from './konvaPhotoProps';
 import { preloadImage } from './imageCache';
 import { DESIGN_HEIGHT, getSlideWidth } from './designConstants';
@@ -36,6 +36,11 @@ export interface RenderOptions {
 export interface SlideRenderer {
   /** Data URL for one slide. Throws if the canvas can't be encoded. */
   render: (slideIndex: number, options: RenderOptions) => string;
+  /**
+   * The encoded image file for one slide. Same pixels and encoder as
+   * `render`, without the base64 round trip. Rejects if encoding fails.
+   */
+  renderBlob: (slideIndex: number, options: RenderOptions) => Promise<Blob>;
   /** Photos whose image could not be loaded (missing/unreadable file). */
   missingElementIds: string[];
   /** Release the stage. The renderer is unusable afterwards. */
@@ -46,8 +51,12 @@ const PLACEHOLDER_FILL = '#e5e7eb';
 const PLACEHOLDER_STROKE = '#d1d5db';
 const PLACEHOLDER_ICON = '#9ca3af';
 
-function imagePathFor(element: Element, project: Project, source: ImageSource): string | null {
-  const media = element.mediaId ? project.mediaPool.find((m) => m.id === element.mediaId) : undefined;
+function imagePathFor(
+  element: Element,
+  mediaById: ReadonlyMap<string, MediaItem>,
+  source: ImageSource
+): string | null {
+  const media = element.mediaId ? mediaById.get(element.mediaId) : undefined;
   const full = element.assetPath || media?.filePath || null;
   if (source === 'thumbnail') return media?.thumbnailPath || full;
   return full;
@@ -61,10 +70,15 @@ async function loadImages(
   const photos = project.elements.filter((el) => el.type === 'photo' && el.mediaId);
   const images = new Map<string, HTMLImageElement>();
   const missing: string[] = [];
+  // id → media, first occurrence wins (same result as mediaPool.find).
+  const mediaById = new Map<string, MediaItem>();
+  for (const m of project.mediaPool) {
+    if (!mediaById.has(m.id)) mediaById.set(m.id, m);
+  }
 
   await Promise.all(
     photos.map(async (element) => {
-      const path = imagePathFor(element, project, source);
+      const path = imagePathFor(element, mediaById, source);
       const img = path ? await preloadImage(convertFileSrc(path)) : null;
       if (img && img.naturalWidth > 0) {
         images.set(element.id, img);
@@ -179,20 +193,30 @@ export async function createSlideRenderer(
     content.add(drawPhoto(element, image));
   }
 
+  // Shift the layer so the requested slide sits in the stage window, and
+  // describe that window for Konva's encoders.
+  const frameSlide = (slideIndex: number, { pixelRatio, format, quality }: RenderOptions) => {
+    layer.x(-slideIndex * slideWidth);
+    return {
+      x: 0,
+      y: 0,
+      width: slideWidth,
+      height: DESIGN_HEIGHT,
+      pixelRatio,
+      mimeType: format === 'png' ? 'image/png' : 'image/jpeg',
+      quality: format === 'jpeg' ? quality : undefined,
+    };
+  };
+
   return {
     missingElementIds: missing,
-    render: (slideIndex, { pixelRatio, format, quality }) => {
-      // Shift the layer so the requested slide sits in the stage window.
-      layer.x(-slideIndex * slideWidth);
-      return stage.toDataURL({
-        x: 0,
-        y: 0,
-        width: slideWidth,
-        height: DESIGN_HEIGHT,
-        pixelRatio,
-        mimeType: format === 'png' ? 'image/png' : 'image/jpeg',
-        quality: format === 'jpeg' ? quality : undefined,
-      });
+    render: (slideIndex, options) => stage.toDataURL(frameSlide(slideIndex, options)),
+    // Konva draws to its canvas synchronously inside toBlob, so the layer
+    // shift can't be disturbed by a later call while the encode runs.
+    renderBlob: async (slideIndex, options) => {
+      const blob = await stage.toBlob(frameSlide(slideIndex, options));
+      if (!(blob instanceof Blob)) throw new Error(`Slide ${slideIndex + 1} couldn't be encoded`);
+      return blob;
     },
     destroy: () => stage.destroy(),
   };
