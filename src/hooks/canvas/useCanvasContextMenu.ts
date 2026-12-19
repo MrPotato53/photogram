@@ -2,6 +2,20 @@ import { useCallback, useState, type Dispatch, type MouseEvent as ReactMouseEven
 import type Konva from 'konva';
 import { getDesignPointer } from '../../utils/canvasViewport';
 import { getSlideIndex } from '../../utils/slideUtils';
+import { useProjectStore } from '../../stores/projectStore';
+
+/**
+ * The canvas element a Konva node belongs to: the node itself or its nearest
+ * ancestor whose id is an element id (photos can be nested groups).
+ */
+function elementIdForNode(node: Konva.Node): string | null {
+  const ids = new Set(useProjectStore.getState().project?.elements.map((e) => e.id) ?? []);
+  for (let current: Konva.Node | null = node; current; current = current.getParent()) {
+    const id = current.id();
+    if (id && ids.has(id)) return id;
+  }
+  return null;
+}
 
 export interface CanvasContextMenuState {
   isOpen: boolean;
@@ -57,6 +71,21 @@ export function useCanvasContextMenu({
   const handleStageContextMenu = useCallback((e: Konva.KonvaEventObject<PointerEvent>) => {
     // Don't show context menu during crop mode
     if (cropModeElementId) return;
+    // Right-clicking a photo selects it first (as Finder, Figma and Keynote
+    // do), so the menu always acts on the selection and the selection is
+    // what was clicked.
+    const clickedElementId = e.target === e.target.getStage() ? null : elementIdForNode(e.target);
+    if (clickedElementId) {
+      e.evt.preventDefault();
+      e.evt.stopPropagation(); // The wrapper's handler would use the old selection.
+      selectElement(clickedElementId);
+      setContextMenu({
+        isOpen: true,
+        position: { x: e.evt.clientX, y: e.evt.clientY },
+        elementId: clickedElementId,
+      });
+      return;
+    }
     // Only show menu if clicking on empty stage area
     if (e.target === e.target.getStage()) {
       e.evt.preventDefault();

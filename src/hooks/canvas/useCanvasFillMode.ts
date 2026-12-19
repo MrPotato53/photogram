@@ -1,4 +1,5 @@
 import { useEffect, useRef, useCallback } from 'react';
+import { useLatest } from '../crop/useLatest';
 import type { Element } from '../../types';
 import { useSnapStore, type SnapSettings } from '../../stores/snapStore';
 import {
@@ -179,6 +180,11 @@ export function useCanvasFillMode({
    * Look up fill bounds for a design-space point. Returns null if fill
    * mode isn't active or no fill lines are available.
    */
+  // Latest elements, read by the lookups below instead of closed over, so
+  // they stay stable across edits (the drag handlers depend on them). The
+  // effects above still clear the line caches when elements change.
+  const elementsRef = useLatest(elements);
+
   const getFillBounds = useCallback((designX: number, designY: number): FillBounds | null => {
     if (!fillKeyRef.current || !fillLinesRef.current) return null;
     const bounds = findFillBounds(designX, designY, fillLinesRef.current.vertical, fillLinesRef.current.horizontal);
@@ -197,7 +203,7 @@ export function useCanvasFillMode({
     if (excludeCacheRef.current && excludeCacheRef.current.id === excludeId) {
       lines = excludeCacheRef.current.lines;
     } else {
-      const filteredElements = elements.filter(el => el.id !== excludeId);
+      const filteredElements = elementsRef.current.filter(el => el.id !== excludeId);
       const snapLines = calculateSnapLines(
         filteredElements, '__fill_drag__', totalDesignWidth, designSize.height,
         snapSettings as SnapSettings, designSize.width, numSlides,
@@ -208,7 +214,7 @@ export function useCanvasFillMode({
 
     const bounds = findFillBounds(designX, designY, lines.vertical, lines.horizontal);
     return (bounds.width > 0 && bounds.height > 0) ? bounds : null;
-  }, [snapEnabled, snapSettings, elements, totalDesignWidth, designSize.width, designSize.height, numSlides]);
+  }, [snapEnabled, snapSettings, totalDesignWidth, designSize.width, designSize.height, numSlides]);
 
   /**
    * Find the topmost replaceable element under the given design-space
@@ -219,9 +225,9 @@ export function useCanvasFillMode({
   const getReplacementTarget = useCallback((designX: number, designY: number, excludeId?: string): ReplaceTarget | null => {
     if (!replaceKeyRef.current) return null;
     return toTarget(
-      findTopmostElementAt(elements, designX, designY, { match: isDropTarget, excludeId })
+      findTopmostElementAt(elementsRef.current, designX, designY, { match: isDropTarget, excludeId })
     );
-  }, [elements]);
+  }, []);
 
   /**
    * Swap target under a design-space point: another photo, or an EMPTY
@@ -233,9 +239,9 @@ export function useCanvasFillMode({
   const getSwapTarget = useCallback((designX: number, designY: number, excludeId?: string): ReplaceTarget | null => {
     if (!swapKeyRef.current) return null;
     return toTarget(
-      findTopmostElementAt(elements, designX, designY, { match: isDropTarget, excludeId })
+      findTopmostElementAt(elementsRef.current, designX, designY, { match: isDropTarget, excludeId })
     );
-  }, [elements]);
+  }, []);
 
   return {
     fillKeyRef,

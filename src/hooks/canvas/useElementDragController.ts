@@ -6,6 +6,7 @@ import { useElementStore } from '../../stores/elementStore';
 import { useSnapStore, type SnapSettings } from '../../stores/snapStore';
 import { useHistoryStore } from '../../stores/historyStore';
 import { useGestureStore } from '../../stores/gestureStore';
+import { useLatest } from '../crop/useLatest';
 import { persistProjectNow } from '../../services/projectPersistence';
 import { calculateSnapLines, findSnap, guidesEqual, type SnapLines } from '../../utils/snapping';
 import { getRotatedBounds, type Bounds } from '../../utils/coordinates';
@@ -115,8 +116,14 @@ export function useElementDragController({
   // Swap preview for element drag (updated during handleDragMove)
   const elementSwapPreviewRef = useRef<Bounds | null>(null);
 
+  // The document as of the latest render, read by the drag handlers instead
+  // of closed over: depending on it re-created the handlers on every edit,
+  // which re-rendered every memoized element renderer on the canvas.
+  const liveRef = useLatest({ project, elements, elementMap });
+
   const handleDragMove = useCallback(
     (elementId: string, e: Konva.KonvaEventObject<DragEvent>) => {
+      const { elementMap } = liveRef.current;
       const node = e.target;
       const element = elementMap.get(elementId);
       if (!element) return;
@@ -232,11 +239,12 @@ export function useElementDragController({
       // Update auto-scroll based on mouse position
       updateScrollSpeed(e.evt.clientX);
     },
-    [elementMap, snapEnabled, setActiveGuides, clampToVisibleBounds, updateScrollSpeed, fillKeyRef, replaceKeyRef, swapKeyRef, getFillBoundsExcluding, getReplacementTarget, getSwapTarget, setFillPreviewState, setReplacePreviewState, setSwapPreviewState]
+    [liveRef, snapEnabled, setActiveGuides, clampToVisibleBounds, updateScrollSpeed, fillKeyRef, replaceKeyRef, swapKeyRef, getFillBoundsExcluding, getReplacementTarget, getSwapTarget, setFillPreviewState, setReplacePreviewState, setSwapPreviewState]
   );
 
   // Handle drag start — compute this drag's snap lines once (see ref above)
   const handleDragStart = useCallback((elementId: string) => {
+    const { elements, elementMap } = liveRef.current;
     isDraggingRef.current = true;
     // Publish the drag so crop mode refuses to open mid-move and so `s`
     // switches from "toggle slides panel" to "swap" for its duration.
@@ -306,7 +314,7 @@ export function useElementDragController({
           numSlides
         )
       : null;
-  }, [snapEnabled, elements, totalDesignWidth, designSize.height, designSize.width, numSlides, snapSettings, selectElement, elementMap, setCurrentSlide, stopAutoScroll]);
+  }, [liveRef, snapEnabled, totalDesignWidth, designSize.height, designSize.width, numSlides, snapSettings, selectElement, setCurrentSlide, stopAutoScroll]);
 
   // Handle drag end - apply final snap (or fill mode) and persist position
   const handleDragEnd = useCallback(
@@ -314,6 +322,7 @@ export function useElementDragController({
       // Undo cancelled this drag; the cancel handler restores and cleans up.
       if (isCancellingDragRef.current) return;
 
+      const { project, elementMap } = liveRef.current;
       const node = e.target;
       const element = elementMap.get(elementId);
       if (!element) return;
@@ -445,11 +454,16 @@ export function useElementDragController({
             contentRotation: element.contentRotation ?? 0,
           });
 
+          // Filling means "become this area", which is an upright rectangle,
+          // so the frame drops its canvas tilt. The photo's own properties —
+          // straighten angle and flips — stay, as they do on swap/replace;
+          // the crop above is re-fitted for the straighten angle.
           const fillUpdates = {
             x: bounds.x,
             y: bounds.y,
             width: bounds.width,
             height: bounds.height,
+            rotation: 0,
             ...crop,
             lastCropRatio: null,
           };
@@ -457,6 +471,7 @@ export function useElementDragController({
           // Set node position immediately so Konva doesn't flash the drag position
           node.x(bounds.x);
           node.y(bounds.y);
+          node.rotation(0);
 
           // Synchronous local update so React renders correct position immediately
           // (updateElement is async — without this, a re-render from setFillPreviewState
@@ -506,7 +521,7 @@ export function useElementDragController({
         setCurrentSlide(slideIndex);
       }
     },
-    [elementMap, updateElement, updateElementLocal, setProject, setActiveGuides, clampToVisibleBounds, designSize.width, designSize.height, numSlides, setCurrentSlide, stopAutoScroll, snapEnabled, snapSettings, totalDesignWidth, elements, fillKeyRef, replaceKeyRef, swapKeyRef, getFillBoundsExcluding, getReplacementTarget, getSwapTarget, setFillPreviewState, setReplacePreviewState, setSwapPreviewState, project, selectElement]
+    [liveRef, updateElement, updateElementLocal, setProject, setActiveGuides, clampToVisibleBounds, designSize.width, designSize.height, numSlides, setCurrentSlide, stopAutoScroll, snapEnabled, snapSettings, totalDesignWidth, fillKeyRef, replaceKeyRef, swapKeyRef, getFillBoundsExcluding, getReplacementTarget, getSwapTarget, setFillPreviewState, setReplacePreviewState, setSwapPreviewState, selectElement]
   );
 
   return { handleDragStart, handleDragMove, handleDragEnd };

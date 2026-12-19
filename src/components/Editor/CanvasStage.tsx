@@ -1,4 +1,4 @@
-import type { MutableRefObject, RefObject } from 'react';
+import { useLayoutEffect, type MutableRefObject, type RefObject } from 'react';
 import { Stage, Layer, Group, Transformer } from 'react-konva';
 import type Konva from 'konva';
 import type { Element, Slide } from '../../types';
@@ -11,12 +11,15 @@ import { CanvasSlideBackgrounds } from './CanvasSlideBackgrounds';
 import { CanvasSnapGuides } from './CanvasSnapGuides';
 import { CanvasElementRenderer } from './CanvasElementRenderer';
 import { CanvasDropPreviews } from './CanvasDropPreviews';
+import { MIN_TRANSFORM_SIZE } from '../../constants/canvasLayout';
 
 interface CanvasStageProps {
   stageRef: RefObject<Konva.Stage>;
   transformerRef: RefObject<Konva.Transformer>;
   /** Visible window of the canvas the Stage covers (useCanvasViewport). */
   stageWindow: { x: number; y: number; width: number; height: number };
+  /** Re-fits the Stage to the visible window (useCanvasViewport's sync). */
+  onStageMount: () => void;
   scale: number;
   zoomLevel: number;
   slides: Slide[];
@@ -55,6 +58,7 @@ export function CanvasStage({
   stageRef,
   transformerRef,
   stageWindow,
+  onStageMount,
   scale,
   zoomLevel,
   slides,
@@ -83,6 +87,18 @@ export function CanvasStage({
   handleTransform,
   handleTransformEnd,
 }: CanvasStageProps) {
+  // react-konva can build a new Konva Stage in the same div without this
+  // component re-rendering (React's dev double-mount re-runs its mount
+  // effect a task later). That Stage starts from the props of the first
+  // render, not the window useCanvasViewport applied imperatively, so the
+  // content sat off the backdrop until the next scroll. This effect sits in
+  // the same mount as the Stage and runs after it (children first), so it
+  // re-applies the window whenever the Stage is recreated.
+  useLayoutEffect(() => {
+    onStageMount();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   return (
     <Stage
       ref={stageRef}
@@ -168,7 +184,12 @@ export function CanvasStage({
           <Transformer
             ref={transformerRef}
             boundBoxFunc={(oldBox, newBox) => {
-              if (newBox.width < 20 || newBox.height < 20) {
+              // The box is in screen pixels; the minimum is in design pixels
+              // (the same one the commit clamps to), so scale it by the
+              // layer's on-screen scale.
+              const layerScale = transformerRef.current?.getLayer()?.getAbsoluteScale().x ?? 1;
+              const minSize = MIN_TRANSFORM_SIZE * layerScale;
+              if (Math.abs(newBox.width) < minSize || Math.abs(newBox.height) < minSize) {
                 return oldBox;
               }
               return newBox;

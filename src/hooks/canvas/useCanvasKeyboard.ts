@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { Element } from '../../types';
 import { createNudgeSession, type NudgeSession } from './nudgeSession';
+import { getRotatedBounds } from '../../utils/coordinates';
 
 interface UseCanvasKeyboardOptions {
   selectedElementId: string | null;
@@ -288,7 +289,13 @@ export function useCanvasKeyboard({
       if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         if (elements.length === 0) return;
         e.preventDefault();
-        const ordered = [...elements].sort((a, b) => a.x - b.x || a.y - b.y);
+        // By visible position: a rotated element's footprint isn't at x.
+        const visible = (el: Element) => getRotatedBounds(el.x, el.y, el.width, el.height, el.rotation);
+        const ordered = [...elements].sort((a, b) => {
+          const va = visible(a);
+          const vb = visible(b);
+          return va.x - vb.x || va.y - vb.y;
+        });
         const currentIdx = selectedElementId
           ? ordered.findIndex((el) => el.id === selectedElementId)
           : -1;

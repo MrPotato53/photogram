@@ -481,6 +481,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideThumbnail, onRenderSlideF
               stageRef={stageRef}
               transformerRef={transformerRef}
               stageWindow={stageWindow}
+              onStageMount={syncViewport}
               scale={scale}
               zoomLevel={zoomLevel}
               slides={slides}

@@ -2,6 +2,7 @@ import { useEffect, type Dispatch, type RefObject, type SetStateAction } from 'r
 import type { AspectRatio, Element } from '../../types';
 import { CANVAS_SIDE_MARGIN } from '../../constants/canvasLayout';
 import { getSlideIndexFromCenter } from '../../utils/slideUtils';
+import { getRotatedBounds } from '../../utils/coordinates';
 
 export interface CanvasSize {
   width: number;
@@ -142,7 +143,11 @@ export function useCanvasSlideScroll({
     const element = elementMap.get(selectedElementId);
     if (!element) return;
 
-    const slideIndex = getSlideIndexFromCenter(element.x, element.width, slideWidth);
+    // The VISIBLE footprint: elements rotate about their top-left corner,
+    // so x + width/2 is not where a rotated element appears (at 90° it sits
+    // entirely left of x) and would pick the wrong slide and scroll target.
+    const footprint = getRotatedBounds(element.x, element.y, element.width, element.height, element.rotation);
+    const slideIndex = getSlideIndexFromCenter(footprint.x, footprint.width, slideWidth);
     if (slideIndex >= 0 && slideIndex < numSlides) {
       setCurrentSlide(slideIndex);
     }
@@ -160,8 +165,8 @@ export function useCanvasSlideScroll({
       const containerRect = container.getBoundingClientRect();
       const stageLeftInScrollContent = (stageRect.left - containerRect.left) + container.scrollLeft;
       const stageTopInScrollContent = (stageRect.top - containerRect.top) + container.scrollTop;
-      const elementCenterX = stageLeftInScrollContent + element.x * scale * zoomLevel + (element.width / 2) * scale * zoomLevel + CANVAS_SIDE_MARGIN;
-      const elementCenterY = stageTopInScrollContent + (element.y + element.height / 2) * scale * zoomLevel;
+      const elementCenterX = stageLeftInScrollContent + (footprint.x + footprint.width / 2) * scale * zoomLevel + CANVAS_SIDE_MARGIN;
+      const elementCenterY = stageTopInScrollContent + (footprint.y + footprint.height / 2) * scale * zoomLevel;
       container.scrollTo({
         left: Math.max(0, elementCenterX - container.clientWidth / 2),
         top: Math.max(0, elementCenterY - container.clientHeight / 2),
