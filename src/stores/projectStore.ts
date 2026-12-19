@@ -4,6 +4,7 @@ import type { HistoryOperationContext } from '../types/history';
 import { getProject } from '../services/tauri';
 import { useHistoryStore, setCurrentProjectId, setProjectStoreGetter } from './historyStore';
 import { useSnapStore, setSnapProjectStoreGetter } from './snapStore';
+import { persistProjectNow } from '../services/projectPersistence';
 
 // The most recently requested project. A slow load that finishes after the
 // user has already moved on must not overwrite what they're looking at now.
@@ -89,11 +90,13 @@ export const useProjectStore = create<ProjectState>((set) => ({
 setProjectStoreGetter(() => ({
   project: useProjectStore.getState().project,
   setProjectSilent: useProjectStore.getState().setProjectSilent,
+  persistNow: () => void persistProjectNow(),
 }));
 
 // Register getter for snapStore persistence
 setSnapProjectStoreGetter(() => ({
   project: useProjectStore.getState().project,
   setProjectSilent: useProjectStore.getState().setProjectSilent,
+  persistNow: () => void persistProjectNow(),
 }));
 

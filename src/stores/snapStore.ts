@@ -1,6 +1,5 @@
 import { create } from 'zustand';
 import type { Guide, SnapSettingsData } from '../types';
-import { persistProjectNow } from '../services/projectPersistence';
 import { usePreferencesStore } from './preferencesStore';
 
 // Snap types that have a visible guide line (and thus a remembered visibility).
@@ -88,6 +87,10 @@ interface SnapStoreState {
 let getProjectStore: (() => {
   project: import('../types').Project | null;
   setProjectSilent: (project: import('../types').Project) => void;
+  // Saves the live project now. Comes through the getter rather than an
+  // import: importing services/projectPersistence here closes an import
+  // cycle (it imports projectStore, which imports this store).
+  persistNow: () => void;
 }) | null = null;
 
 export function setSnapProjectStoreGetter(getter: typeof getProjectStore) {
@@ -118,7 +121,7 @@ function persistSnapSettings(snapEnabled: boolean, snapSettings: SnapSettings) {
 
     const updated = { ...project, snapSettings: data };
     setProjectSilent(updated);
-    void persistProjectNow();
+    getProjectStore?.().persistNow();
   }, 300);
 }
 

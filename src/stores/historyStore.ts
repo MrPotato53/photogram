@@ -8,7 +8,6 @@ import type {
   DeletedAssetInfo,
 } from '../types/history';
 import { DEFAULT_HISTORY_CONFIG } from '../types/history';
-import { persistProjectNow } from '../services/projectPersistence';
 import { preserveLiveThumbnails } from '../utils/projectMerge';
 import {
   softDeleteAsset,
@@ -22,6 +21,10 @@ import {
 let getProjectStore: (() => {
   project: Project | null;
   setProjectSilent: (project: Project) => void;
+  // Saves the live project now. Comes through the getter rather than an
+  // import: importing services/projectPersistence here closes an import
+  // cycle (it imports projectStore, which imports this store).
+  persistNow: () => void;
 }) | null = null;
 
 export function setProjectStoreGetter(getter: typeof getProjectStore) {
@@ -282,7 +285,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
 
       // Async backend sync
       queueMicrotask(() => {
-        void persistProjectNow();
+        getProjectStore?.().persistNow();
       });
     } else {
       set({ isUndoRedoInProgress: false });
@@ -328,7 +331,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
 
       // Async backend sync
       queueMicrotask(() => {
-        void persistProjectNow();
+        getProjectStore?.().persistNow();
       });
     } else {
       set({ isUndoRedoInProgress: false });
