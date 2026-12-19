@@ -62,7 +62,16 @@ export class EditorDriver {
       for (const stage of Konva.stages) {
         const node = stage.findOne(`#${elementId}`);
         if (!node) continue;
-        const images = node.getClassName() === 'Image' ? [node] : (node as unknown as { find: (s: string) => unknown[] }).find('Image');
+        // Flat photos are an Image; frames are a Group. A straightened
+        // photo's id is on a hit-proxy shape beside its clip group, so look
+        // in the parent there.
+        const container = node as unknown as { find?: (s: string) => unknown[]; getParent: () => { find: (s: string) => unknown[] } | null };
+        const images =
+          node.getClassName() === 'Image'
+            ? [node]
+            : typeof container.find === 'function'
+              ? container.find('Image')
+              : (container.getParent()?.find('Image') ?? []);
         if ((images as { image: () => HTMLImageElement | undefined }[]).some((img) => img.image()?.complete)) return true;
       }
       return false;

@@ -168,6 +168,17 @@ export function flushPersistProject(): Promise<void> {
   return projectId ? drain(projectId).then(() => undefined) : Promise.resolve();
 }
 
+/**
+ * Write the live project only if a change is still waiting (a debounced
+ * save, or a failed write being retried). For checkpoints like entering
+ * crop mode, where an already-saved project needs no write.
+ */
+export function flushPendingPersistProject(): Promise<void> {
+  const liveId = useProjectStore.getState().project?.id;
+  const isPending = debounceTimer !== null || (liveId !== undefined && unsaved.has(liveId));
+  return isPending ? flushPersistProject() : Promise.resolve();
+}
+
 /** Save the live project immediately: for discrete, user-visible actions. */
 export function persistProjectNow(): Promise<void> {
   return flushPersistProject();

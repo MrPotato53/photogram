@@ -4,6 +4,7 @@ import { useCropStore } from '../../stores/cropStore';
 import { cropOriginForStationaryWindow } from '../../utils/photoFraming';
 import { minImageScaleForRotation, clampWindowToRotatedImage } from '../../utils/contentRotation';
 import { useLatest } from './useLatest';
+import { useGestureSession } from '../../services/gestureSession';
 
 type CropRect = Bounds;
 
@@ -60,6 +61,11 @@ export function useCropZoom({
   });
 
   const scaleHistoryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // A burst of wheel steps is one gesture (one undo step); ⌘Z before it
+  // settles abandons the whole burst.
+  const zoomGesture = useGestureSession();
+  const existingCropXRef = useLatest(existingCropX);
+  const existingCropYRef = useLatest(existingCropY);
   useEffect(() => {
     const handleWheel = (e: WheelEvent) => {
       if (!e.altKey) return;
@@ -172,6 +178,24 @@ export function useCropZoom({
         { width: newFullBoundsW, height: newFullBoundsH }
       );
 
+      if (!zoomGesture.isActive()) {
+        const startEntry = {
+          cropRect: currentCropRect,
+          elementX: scaleElementRef.current.x,
+          elementY: scaleElementRef.current.y,
+          elementCropX: existingCropXRef.current,
+          elementCropY: existingCropYRef.current,
+          elementCropWidth: currentCropW,
+          elementCropHeight: currentCropH,
+          contentRotation: contentRotationLiveRef.current,
+        };
+        zoomGesture.begin('crop-zoom', () => {
+          if (scaleHistoryTimerRef.current) clearTimeout(scaleHistoryTimerRef.current);
+          scaleHistoryTimerRef.current = null;
+          useCropStore.getState().restoreCropEntry(startEntry);
+        });
+      }
+
       // Update element crop values (element.x/y and width/height stay same)
       onElementScale({
         cropX: newCropXNorm,
@@ -188,6 +212,7 @@ export function useCropZoom({
       const elPos = scaleElementRef.current;
       scaleHistoryTimerRef.current = setTimeout(() => {
         scaleHistoryTimerRef.current = null;
+        if (!zoomGesture.end()) return;
         useCropStore.getState().pushCropHistory({
           cropRect: newCropRect,
           elementX: elPos.x,
@@ -205,8 +230,12 @@ export function useCropZoom({
     return () => {
       window.removeEventListener('wheel', handleWheel);
       if (scaleHistoryTimerRef.current) clearTimeout(scaleHistoryTimerRef.current);
+      scaleHistoryTimerRef.current = null;
+      // Crop mode closing mid-burst: the zoom is already applied, so just
+      // release the gesture.
+      zoomGesture.end();
     };
-  }, [onElementScale, setCropRect]);
+  }, [onElementScale, setCropRect, zoomGesture]);
 
   return {
     scaleCropRectRef,

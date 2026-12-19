@@ -4,6 +4,7 @@ import { usePreferencesStore } from '../../stores/preferencesStore';
 import { hexToHsv, hsvToHex, normalizeHex, type Hsv } from '../../utils/color';
 import { sampleScreenColor } from '../../services/tauri';
 import { PipetteIcon } from './icons';
+import { useGestureSession } from '../../services/gestureSession';
 
 // The screen dropper uses the macOS system sampler; elsewhere it's hidden.
 const CAN_SAMPLE_SCREEN = /Mac/i.test(navigator.platform);
@@ -42,6 +43,20 @@ export function ColorPicker({ value, onChange }: ColorPickerProps) {
     onChange(hex, 'commit');
   };
 
+  // Where a drag started, so ⌘Z mid-drag can put the colour back.
+  const dragStartRef = useRef<{ hsv: Hsv; hex: string } | null>(null);
+  const startDrag = () => {
+    dragStartRef.current = { hsv, hex: value };
+  };
+  const cancelDrag = () => {
+    const start = dragStartRef.current;
+    dragStartRef.current = null;
+    if (!start) return;
+    setHsv(start.hsv);
+    // 'live' restores the preview; nothing was committed during the drag.
+    onChange(start.hex, 'live');
+  };
+
   return (
     <div className="space-y-2.5">
       <DragArea
@@ -50,6 +65,8 @@ export function ColorPicker({ value, onChange }: ColorPickerProps) {
           backgroundColor: `hsl(${hsv.h}, 100%, 50%)`,
           backgroundImage: 'linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, transparent)',
         }}
+        onStart={startDrag}
+        onCancel={cancelDrag}
         onDrag={(fx, fy, phase) => emit({ ...hsv, s: fx, v: 1 - fy }, phase)}
         thumb={{ x: hsv.s, y: 1 - hsv.v, color: hsvToHex(hsv) }}
         label="Saturation and brightness"
@@ -60,6 +77,8 @@ export function ColorPicker({ value, onChange }: ColorPickerProps) {
           backgroundImage:
             'linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)',
         }}
+        onStart={startDrag}
+        onCancel={cancelDrag}
         onDrag={(fx, _fy, phase) => emit({ ...hsv, h: fx * 360 }, phase)}
         thumb={{ x: hsv.h / 360, y: 0.5, color: hsvToHex({ h: hsv.h, s: 1, v: 1 }) }}
         label="Hue"
@@ -75,13 +94,18 @@ interface DragAreaProps {
   style: React.CSSProperties;
   /** Pointer position as fractions (0–1) of the area. */
   onDrag: (fx: number, fy: number, phase: ColorPhase) => void;
+  /** A drag began. */
+  onStart: () => void;
+  /** A drag was abandoned (⌘Z): restore the colour from `onStart`. */
+  onCancel: () => void;
   thumb: { x: number; y: number; color: string };
   label: string;
 }
 
-function DragArea({ className, style, onDrag, thumb, label }: DragAreaProps) {
+function DragArea({ className, style, onDrag, onStart, onCancel, thumb, label }: DragAreaProps) {
   const ref = useRef<HTMLDivElement>(null);
   const lastRef = useRef<{ fx: number; fy: number } | null>(null);
+  const gesture = useGestureSession();
 
   const fractions = (e: React.PointerEvent) => {
     const rect = ref.current!.getBoundingClientRect();
@@ -98,7 +122,15 @@ function DragArea({ className, style, onDrag, thumb, label }: DragAreaProps) {
       className={clsx('relative select-none touch-none', className)}
       style={style}
       onPointerDown={(e) => {
-        e.currentTarget.setPointerCapture(e.pointerId);
+        const target = e.currentTarget;
+        const pointerId = e.pointerId;
+        target.setPointerCapture(pointerId);
+        onStart();
+        gesture.begin('color-drag', () => {
+          lastRef.current = null;
+          if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
+          onCancel();
+        });
         lastRef.current = fractions(e);
         onDrag(lastRef.current.fx, lastRef.current.fy, 'live');
       }}
@@ -110,6 +142,7 @@ function DragArea({ className, style, onDrag, thumb, label }: DragAreaProps) {
       onPointerUp={() => {
         const last = lastRef.current;
         lastRef.current = null;
+        if (!gesture.end()) return;
         if (last) onDrag(last.fx, last.fy, 'commit');
       }}
     >

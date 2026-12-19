@@ -5,6 +5,7 @@ import { useProjectStore } from '../../../stores/projectStore';
 import { useElementStore } from '../../../stores/elementStore';
 import type { Element } from '../../../types';
 import { LockIcon, UnlockIcon } from '../../common/icons';
+import { useGestureSession } from '../../../services/gestureSession';
 
 export function LayersPanel() {
   const project = useProjectStore((s) => s.project);
@@ -35,6 +36,8 @@ export function LayersPanel() {
     }
     return map;
   }, [project?.mediaPool]);
+
+  const layerGesture = useGestureSession();
 
   // Drag state
   const [draggedId, setDraggedId] = useState<string | null>(null);
@@ -148,16 +151,9 @@ export function LayersPanel() {
         }
       };
 
-      const handleMouseUp = () => {
+      const finishDrag = () => {
         window.removeEventListener('mousemove', handleMouseMove);
         window.removeEventListener('mouseup', handleMouseUp);
-
-        // Commit the final order via the persisting path (writes to backend,
-        // pushes a single history entry) — only if anything actually changed.
-        if (!ordersEqual(lastAppliedOrder, initialOrder)) {
-          reorderElements(lastAppliedOrder);
-        }
-
         setDraggedId(null);
         setDragOverId(null);
         setDropPosition(null);
@@ -165,10 +161,26 @@ export function LayersPanel() {
         dropPositionRef.current = null;
       };
 
+      const handleMouseUp = () => {
+        finishDrag();
+        if (!layerGesture.end()) return;
+        // Commit the final order via the persisting path (writes to backend,
+        // pushes a single history entry) — only if anything actually changed.
+        if (!ordersEqual(lastAppliedOrder, initialOrder)) {
+          reorderElements(lastAppliedOrder);
+        }
+      };
+
+      // Undo-safe: ⌘Z mid-drag drops the live preview order and ends the drag.
+      layerGesture.begin('layer-reorder', () => {
+        finishDrag();
+        if (!ordersEqual(lastAppliedOrder, initialOrder)) reorderElementsLocal(initialOrder);
+      });
+
       window.addEventListener('mousemove', handleMouseMove);
       window.addEventListener('mouseup', handleMouseUp);
     },
-    [sortedElements, reorderElements, reorderElementsLocal, focusElement]
+    [sortedElements, reorderElements, reorderElementsLocal, focusElement, layerGesture]
   );
 
   const getLayerName = (element: Element, index: number) => {

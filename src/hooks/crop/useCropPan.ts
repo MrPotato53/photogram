@@ -9,6 +9,7 @@ import {
 import type Konva from 'konva';
 import type { Element } from '../../types';
 import type { Bounds } from '../../utils/coordinates';
+import { useGestureSession } from '../../services/gestureSession';
 import { useCropStore, type CropHistoryEntry } from '../../stores/cropStore';
 import { clampWindowToRotatedImage } from '../../utils/contentRotation';
 
@@ -133,8 +134,16 @@ export function useCropPan({
   // Render dark overlay - always positioned at current full bounds
   const overlayCropRect = getCropRectForOverlay();
 
+  const panGesture = useGestureSession();
+
   const onPanDragStart = (e: Konva.KonvaEventObject<DragEvent>) => {
     const node = e.target;
+    // Undo-safe: ⌘Z mid-pan stops the drag and restores where it began.
+    const startEntry = makeCropHistoryEntry();
+    panGesture.begin('crop-pan', () => {
+      node.stopDrag();
+      useCropStore.getState().restoreCropEntry(startEntry);
+    });
     const parentTransform = (node.getParent() ?? node.getLayer())
       ?.getAbsoluteTransform()
       .copy();
@@ -223,7 +232,7 @@ export function useCropPan({
 
   const onPanDragEnd = (e: Konva.KonvaEventObject<DragEvent>) => {
     const start = panStartRef.current;
-    if (start) {
+    if (start && panGesture.end()) {
       const node = e.target;
       const deltaX = node.x() - start.rectX;
       const deltaY = node.y() - start.rectY;

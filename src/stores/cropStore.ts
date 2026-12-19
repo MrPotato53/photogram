@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { useElementStore } from './elementStore';
 import { useProjectStore } from './projectStore';
 import type { Element } from '../types';
-import { flushPersistProject, schedulePersistProject } from '../services/projectPersistence';
+import { flushPendingPersistProject, schedulePersistProject } from '../services/projectPersistence';
 import type { Bounds } from '../utils/coordinates';
 
 export type CropRect = Bounds;
@@ -39,6 +39,12 @@ interface CropStoreState {
   cropModeElementId: string | null;
   /** Pre-session snapshot of the cropped element (see CropOriginalState). */
   cropOriginal: CropOriginalState | null;
+  /**
+   * The element exactly as it was on entry. Cancel restores the session's
+   * fields from it — including fields that were absent (an uncropped photo
+   * has no crop fields, and cancel must not add them).
+   */
+  cropOriginalElement: Element | null;
 
   // Local crop history (lives only while in crop mode)
   cropHistory: CropHistoryEntry[];
@@ -61,6 +67,11 @@ interface CropStoreState {
 
   initCropHistory: (entry: CropHistoryEntry) => void;
   pushCropHistory: (entry: CropHistoryEntry) => void;
+  /**
+   * Put the crop session back to `entry` without moving through history —
+   * how a cancelled gesture returns to where it started.
+   */
+  restoreCropEntry: (entry: CropHistoryEntry) => void;
   undoCropRect: () => boolean;
   redoCropRect: () => boolean;
 }
@@ -92,9 +103,37 @@ const cloneEntry = (e: CropHistoryEntry): CropHistoryEntry => ({
   contentRotation: e.contentRotation,
 });
 
+/** The element fields a crop session edits; cancel puts back exactly these. */
+const SESSION_FIELDS = ['x', 'y', 'cropX', 'cropY', 'cropWidth', 'cropHeight'] as const;
+
+function restoreSessionFields(current: Element, original: Element): Element {
+  const restored: Element = { ...current };
+  for (const key of SESSION_FIELDS) {
+    if (original[key] === undefined) delete restored[key];
+    else (restored as unknown as Record<string, unknown>)[key] = original[key];
+  }
+  return restored;
+}
+
+const SESSION_FIELD_DEFAULTS: Partial<Record<(typeof SESSION_FIELDS)[number], number>> = {
+  cropX: 0,
+  cropY: 0,
+  cropWidth: 1,
+  cropHeight: 1,
+};
+
+/**
+ * Same framing, reading an absent crop field as its default (crop mode
+ * fills the defaults in on entry; that isn't a change worth saving).
+ */
+function sessionFieldsEqual(a: Element, b: Element): boolean {
+  return SESSION_FIELDS.every((key) => (a[key] ?? SESSION_FIELD_DEFAULTS[key]) === (b[key] ?? SESSION_FIELD_DEFAULTS[key]));
+}
+
 export const useCropStore = create<CropStoreState>((set, get) => ({
   cropModeElementId: null,
   cropOriginal: null,
+  cropOriginalElement: null,
   cropHistory: [],
   cropHistoryIndex: -1,
   restoreVersion: 0,
@@ -117,7 +156,7 @@ export const useCropStore = create<CropStoreState>((set, get) => ({
     // A locked element can't be edited, and cropping is an edit. Guarding
     // here covers every entry point (toolbar, context menu, keyboard).
     if (element?.locked) return;
-    flushPersistProject();
+    flushPendingPersistProject();
     useElementStore.getState().selectElement(elementId);
     set({
       cropModeElementId: elementId,
@@ -131,6 +170,7 @@ export const useCropStore = create<CropStoreState>((set, get) => ({
             cropHeight: element.cropHeight ?? 1,
           }
         : null,
+      cropOriginalElement: element ?? null,
       cropHistory: [],
       cropHistoryIndex: -1,
       restoreTarget: null,
@@ -141,6 +181,7 @@ export const useCropStore = create<CropStoreState>((set, get) => ({
     set({
       cropModeElementId: null,
       cropOriginal: null,
+      cropOriginalElement: null,
       cropHistory: [],
       cropHistoryIndex: -1,
       restoreTarget: null,
@@ -148,16 +189,25 @@ export const useCropStore = create<CropStoreState>((set, get) => ({
   },
 
   cancelCropMode: () => {
-    const { cropModeElementId, cropOriginal } = get();
+    const { cropModeElementId, cropOriginalElement } = get();
     if (!cropModeElementId) return;
-    if (cropOriginal) {
-      useElementStore.getState().updateElementLocal(cropModeElementId, { ...cropOriginal });
-      // Normally the backend already holds exactly this (entry flushed it and
-      // the session only wrote locally). But an action that persists the
-      // whole project mid-crop (slide add/duplicate, layer reorder) wrote the
-      // transient framing to disk; re-persisting the restored state makes
-      // disk match memory again. A no-op write in the common case.
-      schedulePersistProject();
+    const project = useProjectStore.getState().project;
+    const current = project?.elements.find((e) => e.id === cropModeElementId);
+    if (project && current && cropOriginalElement) {
+      const restored = restoreSessionFields(current, cropOriginalElement);
+      useProjectStore.getState().setProjectSilent({
+        ...project,
+        elements: project.elements.map((e) => (e.id === cropModeElementId ? restored : e)),
+      });
+      if (!sessionFieldsEqual(current, restored)) {
+        // Normally the backend already holds exactly this (entry flushed it
+        // and the session only wrote locally). But an action that persists
+        // the whole project mid-crop (slide add/duplicate, layer reorder)
+        // wrote the transient framing to disk; re-persisting makes disk
+        // match memory again. An untouched session wrote nothing transient,
+        // so it needs no save.
+        schedulePersistProject();
+      }
     }
     get().exitCropMode();
   },
@@ -187,6 +237,10 @@ export const useCropStore = create<CropStoreState>((set, get) => ({
       cropHistory: trimmed,
       cropHistoryIndex: trimmed.length - 1,
     });
+  },
+
+  restoreCropEntry: (entry: CropHistoryEntry) => {
+    set({ restoreTarget: cloneEntry(entry), restoreVersion: get().restoreVersion + 1 });
   },
 
   undoCropRect: () => {

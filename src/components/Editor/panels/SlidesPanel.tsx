@@ -16,6 +16,7 @@ import { planPhotoDraw } from '../../../utils/konvaPhotoProps';
 import { getCachedImage, preloadImage } from '../../../utils/imageCache';
 import { DESIGN_HEIGHT, getDesignSize } from '../../../utils/designConstants';
 import { MAX_SLIDES } from '../../../constants/canvasLayout';
+import { useGestureSession } from '../../../services/gestureSession';
 const THUMBNAIL_HEIGHT = 80;
 
 interface SlidePreviewProps {
@@ -379,6 +380,19 @@ export function SlidesPanel() {
     return null;
   }, []);
 
+  const slideGesture = useGestureSession();
+  const resetSlideDrag = useCallback(() => {
+    isDraggingRef.current = false;
+    pendingDragIndex.current = null;
+    dragStartPos.current = null;
+    setDraggedIndex(null);
+    setDropTargetIndex(null);
+    setDropSide(null);
+    setDragPosition(null);
+    setIsSlideDragPending(false);
+    document.body.style.cursor = '';
+  }, []);
+
   // Handle mouse move during drag (with threshold)
   // ONLY attach listeners when a slide drag is pending/active
   useEffect(() => {
@@ -395,6 +409,8 @@ export function SlidesPanel() {
         // Only start actual drag after threshold
         if (distance >= DRAG_THRESHOLD) {
           isDraggingRef.current = true;
+          // Undo-safe: ⌘Z mid-drag abandons the reorder.
+          slideGesture.begin('slide-reorder', resetSlideDrag);
           setDraggedIndex(pendingDragIndex.current);
           setDragPosition({ x: e.clientX, y: e.clientY });
           document.body.style.cursor = 'grabbing';
@@ -434,7 +450,8 @@ export function SlidesPanel() {
       }
 
       // Execute reorder if we have a valid drop target
-      if (dropTargetIndex !== null && dropSide !== null && draggedIndex !== null) {
+      const isCommitted = slideGesture.end();
+      if (isCommitted && dropTargetIndex !== null && dropSide !== null && draggedIndex !== null) {
         let targetPosition = dropTargetIndex;
         if (dropSide === 'right') {
           targetPosition = dropTargetIndex + 1;
@@ -448,16 +465,7 @@ export function SlidesPanel() {
         }
       }
 
-      // Reset state
-      isDraggingRef.current = false;
-      pendingDragIndex.current = null;
-      dragStartPos.current = null;
-      setDraggedIndex(null);
-      setDropTargetIndex(null);
-      setDropSide(null);
-      setDragPosition(null);
-      setIsSlideDragPending(false);
-      document.body.style.cursor = '';
+      resetSlideDrag();
     };
 
     window.addEventListener('mousemove', handleMouseMove);
@@ -467,7 +475,7 @@ export function SlidesPanel() {
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
     };
-  }, [isSlideDragPending, draggedIndex, dropTargetIndex, dropSide, calculateDropTarget, reorderSlides, DRAG_THRESHOLD]);
+  }, [isSlideDragPending, draggedIndex, dropTargetIndex, dropSide, calculateDropTarget, reorderSlides, DRAG_THRESHOLD, slideGesture, resetSlideDrag]);
 
   // Handle Delete key to remove selected slide (only when panel has focus)
   useEffect(() => {

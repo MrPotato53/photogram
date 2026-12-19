@@ -127,3 +127,45 @@ test.describe('crop zoom and pan', () => {
     expect({ width: after.width, height: after.height }).toEqual({ width: 600, height: 400 });
   });
 });
+
+test.describe('crop toolbar and cancel', () => {
+  async function enterCrop(app: import('./fixtures').EditorDriver, page: import('@playwright/test').Page) {
+    await app.click('photo-0');
+    await page.keyboard.press('c');
+    await expect.poll(() => page.evaluate(() => window.__e2e!.stores.crop.getState().cropModeElementId)).toBe('photo-0');
+  }
+
+  test('a negative angle can be typed into the angle box', async ({ app, page }) => {
+    await app.open(one());
+    await enterCrop(app, page);
+    const angle = page.getByRole('spinbutton');
+    await angle.click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('-5');
+    await expect(angle).toHaveValue('-5');
+    // Leave the box, then apply the crop.
+    await page.keyboard.press('Tab');
+    await page.mouse.click(5, 300);
+    await app.click('photo-0');
+    await page.keyboard.press('Enter');
+    await expect.poll(() => page.evaluate(() => window.__e2e!.stores.crop.getState().cropModeElementId)).toBeNull();
+    expect((await app.element('photo-0'))!.contentRotation).toBe(-5);
+  });
+
+  test('cancelling a crop leaves an uncropped photo exactly as it was', async ({ app, page }) => {
+    await app.open(one());
+    const saves = () => page.evaluate(() => window.__e2e!.backend.callsOf('update_project').length);
+    const savesBefore = await saves();
+    await enterCrop(app, page);
+    await page.keyboard.press('Escape');
+    await expect.poll(() => page.evaluate(() => window.__e2e!.stores.crop.getState().cropModeElementId)).toBeNull();
+    const element = (await app.element('photo-0'))!;
+    for (const key of ['cropX', 'cropY', 'cropWidth', 'cropHeight']) expect(element).not.toHaveProperty(key);
+    // Nothing changed, so nothing needed saving (counted before app.saved(),
+    // which forces a write of its own).
+    await page.waitForTimeout(700);
+    expect(await saves()).toBe(savesBefore);
+    const saved = await app.saved();
+    for (const key of ['cropX', 'cropY', 'cropWidth', 'cropHeight']) expect(saved.elements[0]).not.toHaveProperty(key);
+  });
+});

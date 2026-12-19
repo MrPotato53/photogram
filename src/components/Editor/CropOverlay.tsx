@@ -4,6 +4,7 @@ import type Konva from 'konva';
 import type { Element } from '../../types';
 import type { SnapSettings } from '../../stores/snapStore';
 import { useCropStore } from '../../stores/cropStore';
+import { useGestureSession } from '../../services/gestureSession';
 import { useCropRect } from '../../hooks/crop/useCropRect';
 import { useCropSnapping } from '../../hooks/crop/useCropSnapping';
 import { useCropEdgeHandles } from '../../hooks/crop/useCropEdgeHandles';
@@ -254,15 +255,39 @@ export function CropOverlay({
     contentRotation,
   }), [cropRect, element.x, element.y, existingCropX, existingCropY, existingCropW, existingCropH, contentRotation]);
 
+  // Corner, edge and box drags are undo-safe: ⌘Z mid-drag stops the drag
+  // and puts the crop back where the drag started, without touching history.
+  const cropGesture = useGestureSession();
+  const beginCropGesture = (kind: string, e: Konva.KonvaEventObject<DragEvent>) => {
+    const node = e.target;
+    const start = makeCropHistoryEntry();
+    cropGesture.begin(`crop-${kind}`, () => {
+      // Fires the drag's end handler, which sees the cancel and skips its
+      // history entry.
+      node.stopDrag();
+      setActiveGuides([]);
+      useCropStore.getState().restoreCropEntry(start);
+    });
+  };
+
+  const handleCornerDragStart = (e: Konva.KonvaEventObject<DragEvent>) => beginCropGesture('corner', e);
+
   // Handle corner drag end - clear guides and commit history snapshot
   const handleCornerDragEnd = () => {
     setActiveGuides([]);
+    if (!cropGesture.end()) return;
     useCropStore.getState().pushCropHistory(makeCropHistoryEntry());
+  };
+
+  const handleEdgeDragStartWithGesture = (e: Konva.KonvaEventObject<DragEvent>) => {
+    handleDragStart();
+    beginCropGesture('edge', e);
   };
 
   // Wrap edge drag end to also commit a history snapshot
   const handleEdgeDragEndWithHistory = () => {
     handleEdgeDragEnd();
+    if (!cropGesture.end()) return;
     useCropStore.getState().pushCropHistory(makeCropHistoryEntry());
   };
 
@@ -314,8 +339,11 @@ export function CropOverlay({
     node.y(newRect.y);
   };
 
+  const handleCropRectDragStart = (e: Konva.KonvaEventObject<DragEvent>) => beginCropGesture('box', e);
+
   const handleCropRectDragEnd = () => {
     setActiveGuides([]);
+    if (!cropGesture.end()) return;
     useCropStore.getState().pushCropHistory(makeCropHistoryEntry());
   };
 
@@ -331,7 +359,7 @@ export function CropOverlay({
   });
 
   // Listen for Enter/Escape keys; expose Apply to the toolbar
-  useCropConfirmKeys({ cropRect, onCancel, onCropConfirm, confirmCrop, applyRef });
+  useCropConfirmKeys({ onCancel, onCropConfirm, confirmCrop, applyRef });
 
   // Option/Alt + scroll wheel zoom
   const zoomRefs = useCropZoom({
@@ -404,6 +432,7 @@ export function CropOverlay({
           strokeWidth={2}
           dash={[5, 5]}
           draggable={!panModifierPressed}
+          onDragStart={handleCropRectDragStart}
           onDragMove={handleCropRectDrag}
           onDragEnd={handleCropRectDragEnd}
         />
@@ -416,9 +445,10 @@ export function CropOverlay({
           handleStroke={handleStroke}
           getHandlePosition={getHandlePosition}
           getCornerPosition={getCornerPosition}
-          onEdgeDragStart={handleDragStart}
+          onEdgeDragStart={handleEdgeDragStartWithGesture}
           onEdgeDrag={handleEdgeDrag}
           onEdgeDragEnd={handleEdgeDragEndWithHistory}
+          onCornerDragStart={handleCornerDragStart}
           onCornerDrag={handleCornerDrag}
           onCornerDragEnd={handleCornerDragEnd}
         />

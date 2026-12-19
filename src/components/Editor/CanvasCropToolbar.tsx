@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { useGestureStore } from '../../stores/gestureStore';
 import { CONTENT_ROTATION_MAX, clampContentRotation } from '../../utils/contentRotation';
 import { formatKeystroke } from '../../utils/keyboardShortcuts/keystroke';
@@ -237,19 +237,7 @@ export function CanvasCropToolbar({
         {/* Fixed centre marker — the angle it points at is the current one. */}
         <div className="absolute left-1/2 top-0 bottom-0 w-px -translate-x-1/2 bg-theme-accent/70 pointer-events-none" />
       </div>
-      <input
-        type="number"
-        min={-CONTENT_ROTATION_MAX}
-        max={CONTENT_ROTATION_MAX}
-        step={0.5}
-        value={contentRotation}
-        onChange={(e) => {
-          const v = parseFloat(e.target.value);
-          onContentRotationChange(Number.isNaN(v) ? 0 : clampContentRotation(v));
-        }}
-        onKeyDown={stopEnterReachingCropOverlay}
-        className="w-12 px-1 py-0.5 text-xs bg-hud-hover text-hud-text rounded border border-hud-active focus:border-theme-accent focus:outline-none"
-      />
+      <AngleInput value={contentRotation} onChange={onContentRotationChange} />
       <span className="text-xs text-hud-text-muted">°</span>
       <div className="w-px h-3 bg-hud-border mx-1" />
       <button
@@ -277,3 +265,30 @@ export function CanvasCropToolbar({
   );
 }
 
+
+/**
+ * The angle box. Typing goes into a draft and is applied only once it reads
+ * as a number, so in-between text like "-" or "-0." isn't reset to 0 before
+ * the user can finish typing "-5". Leaving the box shows the applied angle.
+ */
+function AngleInput({ value, onChange }: { value: number; onChange: (deg: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <input
+      type="number"
+      min={-CONTENT_ROTATION_MAX}
+      max={CONTENT_ROTATION_MAX}
+      step={0.5}
+      value={draft ?? String(value)}
+      onChange={(e) => {
+        const text = e.target.value;
+        setDraft(text);
+        const deg = parseFloat(text);
+        if (Number.isFinite(deg)) onChange(clampContentRotation(deg));
+      }}
+      onBlur={() => setDraft(null)}
+      onKeyDown={stopEnterReachingCropOverlay}
+      className="w-12 px-1 py-0.5 text-xs bg-hud-hover text-hud-text rounded border border-hud-active focus:border-theme-accent focus:outline-none"
+    />
+  );
+}

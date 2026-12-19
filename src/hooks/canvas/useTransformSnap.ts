@@ -5,9 +5,9 @@ import { useProjectStore } from '../../stores/projectStore';
 import type { SnapSettings } from '../../stores/snapStore';
 import { calculateSnapLines, findTransformSnap, type SnapLines } from '../../utils/snapping';
 import { canonicalNodeAttrs, frameFromNodeMatrix, type Matrix } from '../../utils/transformCommit';
+import { useGestureSession } from '../../services/gestureSession';
+import { MIN_TRANSFORM_SIZE } from '../../constants/canvasLayout';
 
-/** Smallest frame side a resize can leave, in design px. */
-const MIN_TRANSFORM_SIZE = 20;
 
 interface TransformSnapOptions {
   stageRef: RefObject<Konva.Stage>;
@@ -58,6 +58,9 @@ export function useTransformSnap({
   // during the gesture) and reused by every transform event.
   const transformSnapLinesRef = useRef<SnapLines | null>(null);
 
+  // Resize/rotate is undo-safe: ⌘Z mid-gesture puts the node back.
+  const transformGesture = useGestureSession();
+
   // Update transformer when selection changes
   useEffect(() => {
     if (!transformerRef.current || !stageRef.current) return;
@@ -92,6 +95,13 @@ export function useTransformSnap({
   // Handle transform end
   const handleTransformEnd = useCallback(
     (elementId: string, e: Konva.KonvaEventObject<Event>) => {
+      if (!transformGesture.end()) {
+        // Cancelled by undo: the cancel already restored the node.
+        setActiveGuides([]);
+        activeAnchorRef.current = null;
+        transformSnapLinesRef.current = null;
+        return;
+      }
       const node = e.target;
       const element = useProjectStore.getState().project?.elements.find((el) => el.id === elementId);
       // Flat photos draw their flip through the node's scale; other nodes
@@ -125,16 +135,35 @@ export function useTransformSnap({
 
       updateElement(elementId, frame);
     },
-    [updateElement, setActiveGuides]
+    [updateElement, setActiveGuides, transformGesture]
   );
 
-  const handleTransformStart = useCallback((_e: Konva.KonvaEventObject<Event>) => {
+  const handleTransformStart = useCallback((e: Konva.KonvaEventObject<Event>) => {
     const transformer = transformerRef.current;
     if (transformer) {
       transformer.centeredScaling(isShiftPressedRef.current);
       // Store the active anchor name
       activeAnchorRef.current = transformer.getActiveAnchor() || null;
     }
+    const node = transformer?.nodes()[0] ?? e.target;
+    const start = {
+      x: node.x(),
+      y: node.y(),
+      scaleX: node.scaleX(),
+      scaleY: node.scaleY(),
+      rotation: node.rotation(),
+      skewX: node.skewX(),
+      skewY: node.skewY(),
+    };
+    transformGesture.begin('transform', () => {
+      // stopTransform fires transformend; the handler sees the cancel and
+      // skips its commit. Then put the node back as it was picked up.
+      transformer?.stopTransform();
+      node.setAttrs(start);
+      transformer?.forceUpdate();
+      node.getLayer()?.batchDraw();
+      setActiveGuides([]);
+    });
     // Compute this transform's snap lines once (other elements + slide
     // geometry are frozen during the gesture) — same optimization as drag.
     transformSnapLinesRef.current = snapEnabled && selectedElementId
@@ -148,7 +177,7 @@ export function useTransformSnap({
           numSlides
         )
       : null;
-  }, [snapEnabled, selectedElementId, elements, totalDesignWidth, designSize.height, designSize.width, numSlides, snapSettings]);
+  }, [snapEnabled, selectedElementId, elements, totalDesignWidth, designSize.height, designSize.width, numSlides, snapSettings, transformGesture, setActiveGuides]);
 
   const handleTransform = useCallback((e: Konva.KonvaEventObject<Event>) => {
     const transformer = transformerRef.current;

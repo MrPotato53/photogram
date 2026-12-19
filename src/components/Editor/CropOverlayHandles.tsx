@@ -11,9 +11,10 @@ interface CropOverlayHandlesProps {
   handleStroke: string;
   getHandlePosition: (edge: 'top' | 'bottom' | 'left' | 'right', rect: CropRect) => { x: number; y: number };
   getCornerPosition: (corner: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right', rect: CropRect) => { x: number; y: number };
-  onEdgeDragStart: () => void;
+  onEdgeDragStart: (e: Konva.KonvaEventObject<DragEvent>) => void;
   onEdgeDrag: (edge: 'top' | 'bottom' | 'left' | 'right', e: Konva.KonvaEventObject<DragEvent>) => void;
   onEdgeDragEnd: () => void;
+  onCornerDragStart: (e: Konva.KonvaEventObject<DragEvent>) => void;
   onCornerDrag: (corner: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right', e: Konva.KonvaEventObject<DragEvent>) => void;
   onCornerDragEnd: () => void;
 }
@@ -31,6 +32,7 @@ export function CropOverlayHandles({
   onEdgeDragStart,
   onEdgeDrag,
   onEdgeDragEnd,
+  onCornerDragStart,
   onCornerDrag,
   onCornerDragEnd,
 }: CropOverlayHandlesProps) {
@@ -47,6 +49,7 @@ export function CropOverlayHandles({
         return (
           <Rect
             key={edge}
+            name={`crop-edge-${edge}`}
             x={pos.x - (isHorizontal ? handleSize / 4 : handleSize)}
             y={pos.y - (isHorizontal ? handleSize : handleSize / 4)}
             width={isHorizontal ? handleSize / 2 : handleSize * 2}
@@ -70,6 +73,7 @@ export function CropOverlayHandles({
         return (
           <Rect
             key={corner}
+            name={`crop-corner-${corner}`}
             x={pos.x - handleSize / 2}
             y={pos.y - handleSize / 2}
             width={handleSize}
@@ -79,6 +83,7 @@ export function CropOverlayHandles({
             strokeWidth={2}
             cornerRadius={2}
             draggable
+            onDragStart={onCornerDragStart}
             onDragMove={(e) => onCornerDrag(corner, e)}
             onDragEnd={onCornerDragEnd}
           />
