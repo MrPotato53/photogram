@@ -56,24 +56,48 @@ test('dragging a pool photo onto the canvas places it there; undo removes it', a
 });
 
 /**
- * Current behaviour, pinned: deleting a pool item that photos on the canvas
- * use removes the pool item only. The placed photos own their image files
- * and keep showing. (The dialog's wording says they'd be removed too — an
- * open question for the product, see the report.)
+ * The pool lists every image the project uses, so deleting an image that
+ * photos use turns those photos into empty frames: same place, size, tilt
+ * and border, no image. One undo brings back both.
  */
-test('deleting media that is on the canvas asks first, removes the pool item; undo restores', async ({ app, page }) => {
-  await app.open(ONE_PHOTO);
+test('deleting media that is on the canvas asks first, leaves empty frames; one undo restores', async ({ app, page }) => {
+  await app.open({
+    name: 'Pool',
+    photos: [{ photo: 'landscape', x: 100, y: 200, width: 600, height: 400, rotation: 10, border: { width: 12, color: '#ff0000' } }],
+  });
+  const before = (await app.element('photo-0'))!;
+  const depth = await app.undoDepth();
   await page.getByTitle('landscape.png').click();
   await page.keyboard.press('Backspace');
-  await expect(page.getByText('This media is currently used on the canvas')).toBeVisible();
+  await expect(page.getByText(/become empty frames/)).toBeVisible();
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await expect.poll(async () => (await app.project()).mediaPool.length).toBe(0);
-  expect((await app.saved()).mediaPool).toHaveLength(0);
-  expect((await app.project()).elements).toHaveLength(1);
-  await app.expectColour('photo-0', 0.25, 0.25, 'red');
+
+  const frame = (await app.element('photo-0'))!;
+  expect(frame.type).toBe('placeholder');
+  expect(frame.mediaId).toBeUndefined();
+  expect(frame.assetPath).toBeUndefined();
+  expect({ x: frame.x, y: frame.y, width: frame.width, height: frame.height, rotation: frame.rotation, border: frame.border })
+    .toEqual({ x: 100, y: 200, width: 600, height: 400, rotation: 10, border: { width: 12, color: '#ff0000' } });
+  const saved = await app.saved();
+  expect(saved.mediaPool).toHaveLength(0);
+  expect(saved.elements[0].type).toBe('placeholder');
+  await expect.poll(() => app.undoDepth()).toBe(depth + 1);
 
   await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(async () => (await app.project()).mediaPool.length).toBe(1);
+  expect(await app.element('photo-0')).toEqual(before);
+  await app.waitForImage('photo-0');
+  await app.expectColour('photo-0', 0.3, 0.3, 'red');
+});
+
+test('deleting media no photo uses just removes it', async ({ app, page }) => {
+  await app.open(ONE_PHOTO);
+  await importViaButton(page, ['square']);
+  await page.getByTitle('square.png').click();
+  await page.keyboard.press('Backspace');
+  await expect.poll(async () => (await app.project()).mediaPool.map((m) => m.fileName)).toEqual(['landscape.png']);
+  expect((await app.element('photo-0'))!.type).toBe('photo');
 });
 
 test('cancelling the delete dialog keeps the media and its photo', async ({ app, page }) => {
@@ -101,4 +125,75 @@ test('leaving the project during a slow import puts the media in the right proje
     return backend.savedProject(id)!.mediaPool.map((m) => m.fileName);
   });
   expect(pool).toContain('square.png');
+});
+
+test('the empty-area menu never pops up later on its own', async ({ app, page }) => {
+  await app.open(ONE_PHOTO);
+  // Nothing is missing, so right-clicking empty pool space shows no menu.
+  const tile = (await page.getByTitle('landscape.png').boundingBox())!;
+  await page.mouse.click(tile.x + 10, tile.y + tile.height + 60, { button: 'right' });
+  await expect(page.getByText(/missing item/)).toHaveCount(0);
+  // A file then goes missing: no menu may appear without a click.
+  await page.evaluate(() => {
+    const backend = window.__e2e!.backend;
+    backend.missingFiles.add(backend.photoPath('square'));
+  });
+  await importViaButton(page, ['square']);
+  await expect(page.getByTitle('square.png')).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(page.getByText(/missing item/)).toHaveCount(0);
+});
+
+test('a clean relink message closes by itself even while the panel keeps redrawing', async ({ app, page }) => {
+  await app.open(ONE_PHOTO);
+  await page.evaluate(() => {
+    const backend = window.__e2e!.backend;
+    backend.missingFiles.add(backend.photoPath('square'));
+    backend.bulkRelinkStatus = 'exact';
+  });
+  await importViaButton(page, ['square']);
+  await expect(page.getByTitle('square.png')).toBeVisible();
+  const tile = (await page.getByTitle('square.png').boundingBox())!;
+  await page.mouse.click(tile.x + 10, tile.y + tile.height + 60, { button: 'right' });
+  await page.evaluate(() => window.__e2e!.backend.queueDialog('/Users/test/Found'));
+  await page.getByText(/missing item.*choose folder/).click();
+  await expect(page.getByText(/^Relinked 1 of 1/)).toBeVisible();
+
+  // Redraw the panel every 400 ms (any project change does), as thumbnails
+  // arriving would.
+  await page.evaluate(() => {
+    const store = window.__e2e!.stores.project;
+    const timer = setInterval(() => store.setState({ project: { ...store.getState().project! } }), 400);
+    setTimeout(() => clearInterval(timer), 8000);
+  });
+  await expect(page.getByText(/^Relinked 1 of 1/)).toHaveCount(0, { timeout: 6000 });
+});
+
+test('image pickers offer JPEG and PNG, not TIFF', async ({ app, page }) => {
+  await app.open(ONE_PHOTO);
+  // Import picker.
+  await page.evaluate(() => window.__e2e!.backend.queueDialog(null));
+  await page.getByText('+ Import Media').click();
+  // Bulk relink "choose files" picker.
+  await page.evaluate(() => {
+    const backend = window.__e2e!.backend;
+    backend.missingFiles.add(backend.photoPath('square'));
+  });
+  await importViaButton(page, ['square']);
+  await expect(page.getByTitle('square.png')).toBeVisible();
+  const tile = (await page.getByTitle('square.png').boundingBox())!;
+  await page.mouse.click(tile.x + 10, tile.y + tile.height + 60, { button: 'right' });
+  await page.evaluate(() => window.__e2e!.backend.queueDialog(null));
+  await page.getByText(/missing item.*choose files/).click();
+  await page.waitForTimeout(200);
+
+  const filters = await page.evaluate(() =>
+    window.__e2e!.backend.callsOf('plugin:dialog|open').map((args) => JSON.stringify(args))
+  );
+  expect(filters.length).toBeGreaterThanOrEqual(3);
+  for (const f of filters.filter((f) => f.includes('extensions'))) {
+    expect(f).toContain('"png"');
+    expect(f).toContain('"jpg"');
+    expect(f).not.toMatch(/"tiff?"/);
+  }
 });

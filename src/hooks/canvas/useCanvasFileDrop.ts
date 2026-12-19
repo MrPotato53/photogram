@@ -10,6 +10,7 @@ import { useMediaStore } from '../../stores/mediaStore';
 import { isPointerOverMediaPool, toCssPoint } from '../../utils/dropZones';
 import { CANVAS_SIDE_MARGIN } from '../../constants/canvasLayout';
 import { nextZIndex } from '../../utils/zIndex';
+import { isImagePath } from '../../constants/imageFormats';
 
 interface UseCanvasFileDropOptions {
   stageContainerRef: React.RefObject<HTMLDivElement>;
@@ -96,9 +97,8 @@ export function useCanvasFileDrop({
 
         if (paths && paths.length > 0 && state.project && stageContainerRef.current) {
           // Filter for image files
-          const imageExtensions = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.tiff', '.tif'];
           const imagePaths = paths.filter((path: string) =>
-            imageExtensions.some(ext => path.toLowerCase().endsWith(ext))
+            isImagePath(path)
           );
 
           if (imagePaths.length > 0) {

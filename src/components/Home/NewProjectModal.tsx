@@ -15,6 +15,7 @@ import {
 } from '../../utils/projectDefaults';
 import { createUndoStack } from '../../utils/undo/undoStack';
 import { useUndoStackScope } from '../../hooks/undo/useUndoScope';
+import { IMAGE_FILE_FILTER } from '../../constants/imageFormats';
 
 interface NewProjectModalProps {
   isOpen: boolean;
@@ -184,9 +185,7 @@ export function NewProjectModal({ isOpen, onClose, onCreate, existingNames }: Ne
     try {
       const files = await open({
         multiple: true,
-        filters: [
-          { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] },
-        ],
+        filters: [IMAGE_FILE_FILTER],
       });
       if (files) {
         const paths = Array.isArray(files) ? files : [files];

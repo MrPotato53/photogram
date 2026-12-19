@@ -3,9 +3,8 @@ import type { Element } from '../types';
 import type { Project } from '../types';
 import { embedElementAsset } from '../services/tauri';
 import { persistProjectNow, schedulePersistProject } from '../services/projectPersistence';
-import { withOwnAssetCopy } from '../services/elementAssets';
+import { insertElementCopies } from '../services/elementCopies';
 import { getGroupRotatedBounds } from '../utils/coordinates';
-import { nextZIndex } from '../utils/zIndex';
 import { useProjectStore } from './projectStore';
 import { useCropStore } from './cropStore';
 import { settleCropForProjectWrite } from './cropWriteGuard';
@@ -352,15 +351,15 @@ export const useElementStore = create<ElementState>((set, get) => ({
     const element = project.elements.find((e) => e.id === selectedElementId);
     if (!element) return;
 
-    useClipboardStore.getState().copyElements([element]);
+    // The media item travels with the copy, so a paste into another project
+    // can add it to that project's pool.
+    const media = project.mediaPool.filter((m) => m.id === element.mediaId);
+    useClipboardStore.getState().copyElements([element], media);
   },
 
   pasteElements: async (options?: { centerX?: number; centerY?: number }) => {
     const clipboardData = useClipboardStore.getState().paste();
     if (!clipboardData || clipboardData.length === 0) return [];
-
-    const project = useProjectStore.getState().project;
-    if (!project) return [];
 
     const PASTE_OFFSET = 20; // pixels for keyboard paste offset
 
@@ -373,59 +372,27 @@ export const useElementStore = create<ElementState>((set, get) => ({
     const originalCenterX = bounds.x + bounds.width / 2;
     const originalCenterY = bounds.y + bounds.height / 2;
 
-    // Determine paste position
-    let targetCenterX: number;
-    let targetCenterY: number;
-
-    if (options?.centerX !== undefined && options?.centerY !== undefined) {
-      // Right-click paste: use provided cursor position as center
-      targetCenterX = options.centerX;
-      targetCenterY = options.centerY;
-    } else {
-      // Keyboard paste: offset from original position
-      targetCenterX = originalCenterX + PASTE_OFFSET;
-      targetCenterY = originalCenterY + PASTE_OFFSET;
-    }
-
-    // Calculate offset to apply to all elements
+    // Right-click paste centres on the cursor; keyboard paste offsets from
+    // the original position.
+    const hasCursor = options?.centerX !== undefined && options?.centerY !== undefined;
+    const targetCenterX = hasCursor ? options!.centerX! : originalCenterX + PASTE_OFFSET;
+    const targetCenterY = hasCursor ? options!.centerY! : originalCenterY + PASTE_OFFSET;
     const offsetX = targetCenterX - originalCenterX;
     const offsetY = targetCenterY - originalCenterY;
 
-    // Generate new IDs and apply position offset
-    const newElements: Element[] = clipboardData.map((element) => ({
-      ...element,
-      id: crypto.randomUUID(),
-      x: element.x + offsetX,
-      y: element.y + offsetY,
-    }));
-
-    // Each pasted photo gets its own asset file (never the clipboard
-    // source's, which may even belong to another project).
-    const elementsWithAssets: Element[] = [];
-    for (const element of newElements) {
-      elementsWithAssets.push(await withOwnAssetCopy(project, element));
-    }
-
-    // Stack order is taken from the latest state: layers may have been
-    // added while the asset copies ran.
-    const latest = latestProject(project.id);
-    if (!latest) return [];
-    const baseZIndex = nextZIndex(latest.elements);
-    const stacked = elementsWithAssets.map((element, index) => ({
-      ...element,
-      zIndex: baseZIndex + index,
-    }));
-
-    // Single history entry for all pasted elements
-    useProjectStore.getState().setProject(
-      { ...latest, elements: [...latest.elements, ...stacked] },
-      { source: 'paste', actionType: 'paste' }
-    );
-    if (stacked.length > 0) set({ selectedElementId: stacked[0].id });
-    void persistProjectNow();
-    return stacked.map((e) => e.id);
+    const pasted = await insertElementCopies({
+      sources: clipboardData.map((element) => ({ ...element, x: element.x + offsetX, y: element.y + offsetY })),
+      sourceMedia: useClipboardStore.getState().clipboardMedia,
+      history: () => ({ source: 'paste', actionType: 'paste' }),
+    });
+    if (pasted.length > 0) set({ selectedElementId: pasted[0].id });
+    return pasted.map((e) => e.id);
   },
 
+  /**
+   * A paste of the selection 20px down-right that leaves the clipboard alone,
+   * copying the photo as it is now.
+   */
   duplicateSelectedElement: async () => {
     const project = useProjectStore.getState().project;
     const { selectedElementId } = get();
@@ -435,26 +402,14 @@ export const useElementStore = create<ElementState>((set, get) => ({
     if (!element) return null;
 
     const PASTE_OFFSET = 20;
-
-    // Photo elements need their own embedded asset copy so the two elements
-    // don't share a file path (deleting one would dangle the other).
-    const copy = await withOwnAssetCopy(project, {
-      ...element,
-      id: crypto.randomUUID(),
-      x: element.x + PASTE_OFFSET,
-      y: element.y + PASTE_OFFSET,
+    const [copy] = await insertElementCopies({
+      sources: [{ ...element, x: element.x + PASTE_OFFSET, y: element.y + PASTE_OFFSET }],
+      sourceMedia: [],
+      history: (copies) => ({ source: 'element', actionType: 'duplicate', elementId: copies[0]?.id }),
     });
-
-    const latest = latestProject(project.id);
-    if (!latest) return null;
-    const newElement = { ...copy, zIndex: nextZIndex(latest.elements) };
-    useProjectStore.getState().setProject(
-      { ...latest, elements: [...latest.elements, newElement] },
-      { source: 'element', actionType: 'duplicate', elementId: newElement.id }
-    );
-    set({ selectedElementId: newElement.id });
-    void persistProjectNow();
-    return newElement.id;
+    if (!copy) return null;
+    set({ selectedElementId: copy.id });
+    return copy.id;
   },
 }));
 

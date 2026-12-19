@@ -137,8 +137,16 @@ export function MediaPoolPanel() {
       // their own handler.
       if (e.target !== e.currentTarget) return;
       e.preventDefault();
+      // The menu's only entries relink missing items. With nothing missing
+      // there is no menu — and no invisible "open" state left behind to pop
+      // up later when something does go missing.
+      if (missingMediaIds.size === 0) return;
       setEmptyContextMenu({ isOpen: true, x: e.clientX, y: e.clientY });
     },
+    [missingMediaIds.size]
+  );
+  const closeEmptyContextMenu = useCallback(
+    () => setEmptyContextMenu((menu) => ({ ...menu, isOpen: false })),
     []
   );
 
@@ -274,8 +282,8 @@ export function MediaPoolPanel() {
         title="Delete Media"
         message={
           selectedMediaIds.length === 1
-            ? 'This media is currently used on the canvas. Deleting it will also remove it from all slides. Are you sure?'
-            : 'Some of the selected media are used on the canvas. Deleting them will also remove them from all slides. Are you sure?'
+            ? 'This image is used on your slides. Deleting it removes the image, and the photos that show it become empty frames. You can undo this.'
+            : 'Some of these images are used on your slides. Deleting them removes the images, and the photos that show them become empty frames. You can undo this.'
         }
         confirmLabel="Delete"
         danger
@@ -318,13 +326,13 @@ export function MediaPoolPanel() {
           x={emptyContextMenu.x}
           y={emptyContextMenu.y}
           missingCount={missingMediaIds.size}
-          onClose={() => setEmptyContextMenu({ ...emptyContextMenu, isOpen: false })}
+          onClose={closeEmptyContextMenu}
           onRelinkAll={() => {
-            setEmptyContextMenu({ ...emptyContextMenu, isOpen: false });
+            closeEmptyContextMenu();
             void startBulkRelink(undefined, 'folder');
           }}
           onRelinkAllFromFiles={() => {
-            setEmptyContextMenu({ ...emptyContextMenu, isOpen: false });
+            closeEmptyContextMenu();
             void startBulkRelink(undefined, 'files');
           }}
         />

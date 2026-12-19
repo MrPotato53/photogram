@@ -6,6 +6,7 @@ import { checkMediaExists } from '../../services/tauri';
 import { relinkMediaKeepingEdits, bulkRelinkMediaKeepingEdits } from '../../services/mediaRelink';
 import type { MediaItem, Project } from '../../types';
 import type { RelinkSummary } from '../../components/Editor/panels/media/RelinkSummaryToast';
+import { IMAGE_FILE_FILTER } from '../../constants/imageFormats';
 
 export type RelinkPickMode = 'folder' | 'files';
 
@@ -177,12 +178,7 @@ export function useMediaRelink(project: Project | null, mediaPool: MediaItem[]) 
                 multiple: true,
                 directory: false,
                 title: `Choose the file${ids.length === 1 ? '' : 's'} for ${ids.length} missing item${ids.length === 1 ? '' : 's'}`,
-                filters: [
-                  {
-                    name: 'Images',
-                    extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'tiff', 'tif'],
-                  },
-                ],
+                filters: [IMAGE_FILE_FILTER],
               }
             : {
                 multiple: true,
@@ -207,9 +203,7 @@ export function useMediaRelink(project: Project | null, mediaPool: MediaItem[]) 
       const selected = await open({
         multiple: false,
         directory: false,
-        filters: [
-          { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'] },
-        ],
+        filters: [IMAGE_FILE_FILTER],
       });
       if (!selected || typeof selected !== 'string') return;
 
@@ -245,7 +239,9 @@ export function useMediaRelink(project: Project | null, mediaPool: MediaItem[]) 
     if (media) await applySingleRelink(media.id, selectedPath);
   };
 
-  const dismissRelinkSummary = () => setRelinkSummary(null);
+  // Stable: the toast's auto-dismiss timer depends on it, and a new function
+  // each render restarted the timer every time the panel redrew.
+  const dismissRelinkSummary = useCallback(() => setRelinkSummary(null), []);
 
   return {
     missingMediaIds,

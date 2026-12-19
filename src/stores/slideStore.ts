@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { v4 as uuidv4 } from 'uuid';
 import type { Slide, Template, Element } from '../types';
 import { persistProjectNow } from '../services/projectPersistence';
-import { withOwnAssetCopy } from '../services/elementAssets';
+import { withOwnAssetCopies } from '../services/elementCopies';
 import { MAX_SLIDES } from '../constants/canvasLayout';
 import { nextZIndex } from '../utils/zIndex';
 import { getSlideWidth } from '../utils/designConstants';
@@ -285,23 +285,21 @@ export const useSlideStore = create<SlideState>((set, get) => ({
     if (project.slides.length >= MAX_SLIDES) return;
 
     const slideWidth = getSlideWidth(project.aspectRatio);
-    const slideLeft = slideIndex * slideWidth;
-    const slideRight = (slideIndex + 1) * slideWidth;
 
-    // Find all elements that are on this slide
-    const slideElements = project.elements.filter((element) => {
-      const elementLeft = element.x;
-      const elementRight = element.x + element.width;
-      return elementRight > slideLeft && elementLeft < slideRight;
-    });
+    // The slide's own photos: the same home-slide rule remove and reorder
+    // use. Photos that only hang over from a neighbouring slide stay with
+    // that slide — copying them would also spill the copy onto the slides
+    // either side.
+    const slideElements = project.elements.filter(
+      (element) => getHomeSlideIndex(element, slideWidth, project.slides.length) === slideIndex
+    );
 
-    // Photo elements get their own embedded asset copy so the duplicate
-    // doesn't share a file with the original — asset cleanup on history
-    // prune would delete the shared file out from under the survivor.
-    const copies: { source: Element; copy: Element }[] = [];
-    for (const element of slideElements) {
-      copies.push({ source: element, copy: await withOwnAssetCopy(project, { ...element, id: uuidv4() }) });
-    }
+    // Each copy gets its own image file (see services/elementCopies).
+    const ownCopies = await withOwnAssetCopies(
+      project,
+      slideElements.map((element) => ({ ...element, id: uuidv4() }))
+    );
+    const copies = slideElements.map((source, index) => ({ source, copy: ownCopies[index] }));
 
     // Build the result from the LATEST state: the copies take time, and
     // edits made meanwhile (a drag, a colour change) must survive. Each

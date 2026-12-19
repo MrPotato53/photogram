@@ -214,13 +214,8 @@ export function CanvasContextMenu({
     closeContextMenu();
   };
 
-  const handleCopyElement = () => {
-    if (!contextMenu.elementId) return;
-    const element = elementMap.get(contextMenu.elementId!);
-    if (!element) return;
-    useClipboardStore.getState().copyElements([element]);
-    closeContextMenu();
-  };
+  // The menu's element is the selection (right-click selects first).
+  const handleCopyElement = runOnMenuElement(() => useElementStore.getState().copySelectedElement());
 
   const handlePasteAtCursor = async () => {
     // Right-click paste - use cursor position for both element and canvas

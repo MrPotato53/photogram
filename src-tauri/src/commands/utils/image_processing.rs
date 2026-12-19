@@ -116,10 +116,11 @@ pub fn get_image_dimensions(path: &PathBuf) -> Option<(u32, u32)> {
 
 /// Check if a file path is an image file based on extension.
 ///
-/// Must stay in step with the frontend's canvas-drop filter — a format
-/// accepted there but rejected here imports nothing, with no error shown.
+/// Must match the frontend's `IMAGE_EXTENSIONS` (src/constants/imageFormats.ts)
+/// — a format accepted there but rejected here imports nothing, with no
+/// error shown. TIFF is deliberately excluded: export to JPEG/PNG first.
 pub fn is_image_file(path: &PathBuf) -> bool {
-    let extensions = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tiff", "tif"];
+    let extensions = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
     path.extension()
         .and_then(|ext| ext.to_str())
         .map(|ext| extensions.contains(&ext.to_lowercase().as_str()))
@@ -155,3 +156,23 @@ pub fn collect_image_files(paths: Vec<String>) -> Vec<PathBuf> {
     image_files
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::is_image_file;
+    use std::path::PathBuf;
+
+    #[test]
+    fn accepts_the_supported_types_in_any_case() {
+        for name in ["a.png", "a.JPG", "a.jpeg", "a.gif", "a.webp", "a.bmp"] {
+            assert!(is_image_file(&PathBuf::from(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn rejects_tiff_and_non_images() {
+        for name in ["a.tif", "a.TIFF", "a.txt", "a", "folder.png/readme"] {
+            assert!(!is_image_file(&PathBuf::from(name)), "{name}");
+        }
+    }
+}

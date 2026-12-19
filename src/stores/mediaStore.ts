@@ -1,11 +1,57 @@
 import { create } from 'zustand';
-import type { Project } from '../types';
+import type { Element, Project } from '../types';
 import { importMediaFiles } from '../services/tauri';
 import { persistProjectNow } from '../services/projectPersistence';
 import { useProjectStore } from './projectStore';
 import { settleCropForProjectWrite } from './cropWriteGuard';
 import { withThumbnailPaths } from '../utils/projectMerge';
 import { updateProjectElsewhere } from '../services/projectElsewhere';
+import { useHistoryStore } from './historyStore';
+import { useCropStore } from './cropStore';
+
+/**
+ * A photo whose image was deleted from the pool becomes an empty frame:
+ * same place, size, tilt, stacking, lock and border, no image. The pool
+ * lists every image the project uses, so deleting an image removes it from
+ * the slides too — but the layout stays.
+ */
+function toEmptyFrame(photo: Element): Element {
+  return {
+    id: photo.id,
+    type: 'placeholder',
+    x: photo.x,
+    y: photo.y,
+    width: photo.width,
+    height: photo.height,
+    rotation: photo.rotation,
+    scale: photo.scale,
+    locked: photo.locked,
+    zIndex: photo.zIndex,
+    ...(photo.border ? { border: photo.border } : {}),
+  };
+}
+
+/** Remove media from the pool and empty the photos that showed it. One undo step. */
+function removeMediaFromProject(project: Project, mediaIds: Set<string>): void {
+  const emptied = project.elements.filter((e) => e.type === 'photo' && e.mediaId && mediaIds.has(e.mediaId));
+  const emptiedIds = new Set(emptied.map((e) => e.id));
+  useProjectStore.getState().setProject(
+    {
+      ...project,
+      mediaPool: project.mediaPool.filter((m) => !mediaIds.has(m.id)),
+      elements: project.elements.map((e) => (emptiedIds.has(e.id) ? toEmptyFrame(e) : e)),
+    },
+    { source: 'media', actionType: 'delete' }
+  );
+  const cropping = useCropStore.getState().cropModeElementId;
+  if (cropping && emptiedIds.has(cropping)) useCropStore.getState().exitCropMode();
+  // The emptied photos' own image files: kept while undo can still bring
+  // them back, deleted once that entry falls off history.
+  for (const photo of emptied) {
+    if (photo.assetPath) useHistoryStore.getState().trackOrphanedAsset(photo.assetPath, photo.mediaId);
+  }
+  void persistProjectNow();
+}
 
 /** One entry of the backend's `thumbnails-ready` event payload. */
 export interface ThumbnailUpdate {
@@ -183,20 +229,10 @@ export const useMediaStore = create<MediaState>((set, get) => ({
     const { selectedMediaIds } = get();
     if (!project) return;
 
-    // Soft delete: remove from mediaPool but keep file on disk for undo
-    const updatedProject = {
-      ...project,
-      mediaPool: project.mediaPool.filter((m) => m.id !== mediaId),
-    };
-
-    useProjectStore.getState().setProject(updatedProject, {
-      source: 'media',
-      actionType: 'delete',
-    });
+    removeMediaFromProject(project, new Set([mediaId]));
     set({
       selectedMediaIds: selectedMediaIds.filter((id) => id !== mediaId),
     });
-    void persistProjectNow();
   },
 
   removeSelectedMedia: async () => {
@@ -205,22 +241,11 @@ export const useMediaStore = create<MediaState>((set, get) => ({
     const project = settleCropForProjectWrite();
     if (!project) return;
 
-    // Soft delete: remove all selected from mediaPool
-    const selectedIdSet = new Set(selectedMediaIds);
-    const updatedProject = {
-      ...project,
-      mediaPool: project.mediaPool.filter((m) => !selectedIdSet.has(m.id)),
-    };
-
-    useProjectStore.getState().setProject(updatedProject, {
-      source: 'media',
-      actionType: 'delete',
-    });
+    removeMediaFromProject(project, new Set(selectedMediaIds));
     set({
       selectedMediaIds: [],
       lastSelectedMediaId: null,
     });
-    void persistProjectNow();
   },
 
   isMediaInUse: (mediaId: string) => {

@@ -1,5 +1,7 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { RelinkResult } from '../../../../services/tauri';
+
+const AUTO_DISMISS_MS = 3500;
 
 export interface RelinkSummary {
   results: RelinkResult[];
@@ -25,12 +27,16 @@ export function RelinkSummaryToast({ summary, onDismiss }: RelinkSummaryToastPro
 
   // Auto-dismiss when everything resolved cleanly. Stay open if anything
   // needs the user's attention (ambiguous / not found).
+  // The timer must not restart when the parent re-renders, so it reads the
+  // latest onDismiss through a ref instead of depending on it.
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
   useEffect(() => {
     if (ambiguous === 0 && notFound === 0) {
-      const t = setTimeout(onDismiss, 3500);
+      const t = setTimeout(() => onDismissRef.current(), AUTO_DISMISS_MS);
       return () => clearTimeout(t);
     }
-  }, [ambiguous, notFound, onDismiss]);
+  }, [ambiguous, notFound]);
 
   return (
     <div className="fixed bottom-6 right-6 z-[200] w-80 bg-theme-bg-elevated border border-theme-border rounded-lg shadow-2xl p-3 select-none">

@@ -1,10 +1,12 @@
 import { create } from 'zustand';
-import type { Element } from '../types';
+import type { Element, MediaItem } from '../types';
 
 interface ClipboardState {
   clipboardData: Element[] | null;
+  /** Media items the copied elements use, so a paste into another project can add them to its pool. */
+  clipboardMedia: MediaItem[];
 
-  copyElements: (elements: Element[]) => void;
+  copyElements: (elements: Element[], media: MediaItem[]) => void;
   paste: () => Element[] | null;
   hasClipboardData: () => boolean;
   clear: () => void;
@@ -12,9 +14,10 @@ interface ClipboardState {
 
 export const useClipboardStore = create<ClipboardState>((set, get) => ({
   clipboardData: null,
+  clipboardMedia: [],
 
-  copyElements: (elements) => {
-    set({ clipboardData: elements });
+  copyElements: (elements, media) => {
+    set({ clipboardData: elements, clipboardMedia: media });
   },
 
   paste: () => {
@@ -26,6 +29,6 @@ export const useClipboardStore = create<ClipboardState>((set, get) => ({
   },
 
   clear: () => {
-    set({ clipboardData: null });
+    set({ clipboardData: null, clipboardMedia: [] });
   },
 }));

@@ -130,7 +130,11 @@ export function EmptyAreaContextMenu({
     return () => window.removeEventListener('mousedown', handleClickOutside);
   }, [onClose]);
 
-  // Nothing relevant to offer when no items are missing.
+  // Everything was relinked while the menu was open: close it rather than
+  // hide it, so it can't come back on its own.
+  useEffect(() => {
+    if (missingCount === 0) onClose();
+  }, [missingCount, onClose]);
   if (missingCount === 0) return null;
 
   return (

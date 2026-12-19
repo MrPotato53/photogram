@@ -3,6 +3,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { useMediaStore } from '../../stores/mediaStore';
 import { isPointerOverMediaPool } from '../../utils/dropZones';
+import { IMAGE_FILE_FILTER } from '../../constants/imageFormats';
 
 /**
  * Media pool import: OS file drag-drop onto the pool (with the hover flag for
@@ -55,12 +56,7 @@ export function useMediaImport() {
       const selected = await open({
         multiple: true,
         directory: false,
-        filters: [
-          {
-            name: 'Images',
-            extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'],
-          },
-        ],
+        filters: [IMAGE_FILE_FILTER],
       });
 
       if (selected) {

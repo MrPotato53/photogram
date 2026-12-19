@@ -167,6 +167,8 @@ export class FakeBackend {
   readonly exportedBytes = new Map<string, Uint8Array>();
   readonly stagedExports = new Map<string, Map<number, Uint8Array>>();
   quitFinished = false;
+  /** What bulk_relink_media reports for every requested item. */
+  bulkRelinkStatus: 'exact' | 'notFound' = 'notFound';
 
   private dialogAnswers: unknown[] = [];
   private failures = new Map<string, Failure>();
@@ -440,11 +442,14 @@ export class FakeBackend {
       }
       case 'bulk_relink_media': {
         const project = this.requireProject(a.projectId);
-        const results = (a.mediaIds as string[]).map((mediaId) => ({ status: 'notFound', mediaId }));
+        const results = (a.mediaIds as string[]).map((mediaId) => ({ status: this.bulkRelinkStatus, mediaId }));
         return { project: clone(project), results, scannedCount: 0 };
       }
       case 'embed_element_asset': {
-        const source = this.assets.get(String(a.sourceFilePath)) ?? String(a.sourceFilePath);
+        const sourcePath = String(a.sourceFilePath);
+        // Like the real command: copying from a file that isn't there fails.
+        if (this.missingFiles.has(sourcePath)) throw `Failed to copy ${sourcePath}: No such file or directory (os error 2)`;
+        const source = this.assets.get(sourcePath) ?? sourcePath;
         const assetPath = `${ASSET_DIR}/${String(a.projectId)}/${String(a.elementId)}.png`;
         this.assets.set(assetPath, source);
         return assetPath;
