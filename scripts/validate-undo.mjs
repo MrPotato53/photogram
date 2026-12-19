@@ -170,6 +170,8 @@ function makeProjectStore(initialX) {
     store: () => ({
       project,
       setProjectSilent: (next) => { project = next; },
+      // Undo/redo save through this; the save path has its own tests.
+      persistNow: () => {},
     }),
     set: (next) => { project = next; },
   };

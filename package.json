@@ -22,7 +22,8 @@
     "validate:keyboard": "node scripts/validate-keyboard.mjs",
     "validate:slide-position": "node scripts/validate-slide-position.mjs",
     "validate:persistence": "node scripts/validate-persistence.mjs",
-    "validate:saves": "node scripts/validate-saves.mjs"
+    "validate:saves": "node scripts/validate-saves.mjs",
+    "e2e": "playwright test"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.1.1",
@@ -36,6 +37,7 @@
     "zustand": "^5.0.2"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@tauri-apps/cli": "^2.1.0",
     "@types/react": "^18.3.14",
     "@types/react-dom": "^18.3.2",

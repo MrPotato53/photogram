@@ -243,6 +243,7 @@ function historyHarness() {
     setProjectSilent: (p) => {
       holder.project = p;
     },
+    persistNow: () => {},
   }));
   const store = H.useHistoryStore;
   store.getState().clear();

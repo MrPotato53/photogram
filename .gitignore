@@ -29,3 +29,7 @@ npm-debug.log*
 
 # App data (local development)
 photogram_data/
+
+# Playwright
+test-results/
+playwright-report/

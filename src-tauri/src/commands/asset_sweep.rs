@@ -432,6 +432,33 @@ mod tests {
         assert!(fs::symlink_metadata(t.0.join("assets/p1/link.jpg")).is_ok());
     }
 
+    /// The user's original photos are never ours to delete: only copies in
+    /// app data's assets folder are swept, even when no element uses an
+    /// original any more.
+    #[test]
+    fn originals_and_other_app_data_are_never_touched() {
+        let t = fixture();
+        let outside = TempDir::new();
+        let original = outside.0.join("Pictures/IMG_0001.jpg");
+        write(&original, "user photo");
+        let project = serde_json::json!({
+            "id": "p3",
+            "elements": [],
+            "mediaPool": [{ "id": "m", "filePath": original.to_str().unwrap() }],
+        });
+        write(&t.0.join("projects/p3.json"), &project.to_string());
+        let thumbnail = t.0.join("thumbnails/m.jpg");
+        let loose = t.0.join("unreferenced.jpg");
+        write(&thumbnail, "thumb");
+        write(&loose, "x");
+
+        sweep(&t.0, false).unwrap();
+
+        assert!(original.exists(), "an original photo was deleted");
+        assert!(thumbnail.exists(), "files outside assets/ are out of scope");
+        assert!(loose.exists(), "files outside assets/ are out of scope");
+    }
+
     #[test]
     fn only_old_temp_files_are_removed() {
         let t = fixture();
