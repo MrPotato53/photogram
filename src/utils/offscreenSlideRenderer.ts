@@ -2,10 +2,12 @@ import Konva from 'konva';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import type { Element, MediaItem, Project } from '../types';
 import { planPhotoDraw } from './konvaPhotoProps';
-import { preloadImage } from './imageCache';
+import { loadPrivateImage, RendererPhoto } from './rendererPhoto';
 import { DESIGN_HEIGHT, getSlideWidth } from './designConstants';
 import { getSlideBackground } from './slideBackground';
 import { getBorder, getBorderRect } from './photoBorder';
+import { encodeCanvas } from './slideEncoder';
+import { BlankRenderError, BLANK_RENDER_MESSAGE, isBlankCanvas } from './blankCanvas';
 
 /**
  * Renders slides straight from project DATA, on a detached Konva stage.
@@ -62,13 +64,23 @@ function imagePathFor(
   return full;
 }
 
-/** Decode every photo the project draws. Reuses the shared image cache. */
+interface LoadedImage {
+  url: string;
+  image: HTMLImageElement;
+}
+
+/**
+ * Load every photo the project draws, into the renderer's own image
+ * elements (see RendererPhoto for why they aren't shared with the editor).
+ * Loading is not decoding: photos are decoded one slide at a time, so a long
+ * export never holds every full-size photo decoded at once.
+ */
 async function loadImages(
   project: Project,
   source: ImageSource
-): Promise<{ images: Map<string, HTMLImageElement>; missing: string[] }> {
+): Promise<{ images: Map<string, LoadedImage>; missing: string[] }> {
   const photos = project.elements.filter((el) => el.type === 'photo' && el.mediaId);
-  const images = new Map<string, HTMLImageElement>();
+  const images = new Map<string, LoadedImage>();
   const missing: string[] = [];
   // id → media, first occurrence wins (same result as mediaPool.find).
   const mediaById = new Map<string, MediaItem>();
@@ -79,9 +91,10 @@ async function loadImages(
   await Promise.all(
     photos.map(async (element) => {
       const path = imagePathFor(element, mediaById, source);
-      const img = path ? await preloadImage(convertFileSrc(path)) : null;
-      if (img && img.naturalWidth > 0) {
-        images.set(element.id, img);
+      const url = path ? convertFileSrc(path) : null;
+      const image = url ? await loadPrivateImage(url) : null;
+      if (url && image) {
+        images.set(element.id, { url, image });
       } else {
         missing.push(element.id);
       }
@@ -128,24 +141,49 @@ function drawPlaceholder(element: Element): Konva.Group {
   return group;
 }
 
-function drawPhoto(element: Element, image: HTMLImageElement): Konva.Shape | Konva.Group {
+/** The photo's top-level node, and the Konva.Image inside it. */
+function drawPhoto(element: Element, image: HTMLImageElement): { node: Konva.Shape | Konva.Group; imageNode: Konva.Image } {
   const plan = planPhotoDraw(element, image.naturalWidth, image.naturalHeight);
-  if (plan.kind === 'flat') {
-    return new Konva.Image({ image, ...plan.image, perfectDrawEnabled: false });
-  }
+  const imageNode = new Konva.Image({ image, ...plan.image, perfectDrawEnabled: false });
+  if (plan.kind === 'flat') return { node: imageNode, imageNode };
   const clip = new Konva.Group({
     ...plan.clip,
     clipFunc: (ctx) => {
       ctx.rect(0, 0, element.width, element.height);
     },
   });
-  clip.add(new Konva.Image({ image, ...plan.image, perfectDrawEnabled: false }));
-  return clip;
+  clip.add(imageNode);
+  return { node: clip, imageNode };
+}
+
+/** One element's Konva nodes and the slides they overlap (inclusive). */
+interface SlideEntry {
+  nodes: Konva.Node[];
+  photo: RendererPhoto | null;
+  firstSlide: number;
+  lastSlide: number;
 }
 
 /**
- * Prepare a renderer for `project`. Images are loaded once up front and
- * shared by every slide rendered from it.
+ * Slides that `nodes` overlap, from their combined bounds (rotation
+ * included). Erring wide is harmless — it only means drawing a node that
+ * ends up off the canvas.
+ */
+function slideSpan(nodes: Konva.Node[], content: Konva.Group, slideWidth: number): { first: number; last: number } {
+  let left = Infinity;
+  let right = -Infinity;
+  for (const node of nodes) {
+    const rect = node.getClientRect({ relativeTo: content });
+    left = Math.min(left, rect.x);
+    right = Math.max(right, rect.x + rect.width);
+  }
+  return { first: Math.floor(left / slideWidth), last: Math.ceil(right / slideWidth) - 1 };
+}
+
+/**
+ * Prepare a renderer for `project`. Photos are loaded up front (so missing
+ * files are reported before any slide is drawn), decoded just before the
+ * slide that needs them, and released after the last slide that does.
  *
  * The project is read at call time only — later edits don't affect a render
  * already in progress, which is what "export what I had when I pressed
@@ -166,6 +204,15 @@ export async function createSlideRenderer(
     listening: false,
   });
   const layer = new Konva.Layer({ listening: false });
+  // Konva schedules a redraw of the whole layer whenever a node is added or
+  // changed — even while constructing the layer, before any override could
+  // be installed. This renderer draws explicitly, one slide at a time, with
+  // `drawScene`. An automatic redraw would draw every photo in the project
+  // in one frame (decoding them all synchronously: a multi-second freeze at
+  // the start of an export) and again after each slide's visibility
+  // toggles, so both entry points are disabled for this layer.
+  layer.batchDraw = () => layer;
+  layer.draw = () => layer;
   stage.add(layer);
 
   project.slides.forEach((slide, i) => {
@@ -180,44 +227,102 @@ export async function createSlideRenderer(
   });
   layer.add(content);
 
+  // Konva draws every shape in a layer, even ones outside the canvas. Without
+  // culling, each slide would draw (and make WebKit decode and upload) every
+  // photo in the project. Each element's nodes are tagged with the slides
+  // they overlap, and only those are shown when a slide is drawn.
   const sorted = [...project.elements].sort((a, b) => a.zIndex - b.zIndex);
+  const entries: SlideEntry[] = [];
   for (const element of sorted) {
     if (element.type === 'placeholder') {
-      content.add(drawPlaceholder(element));
+      entries.push({ nodes: [drawPlaceholder(element)], photo: null, firstSlide: 0, lastSlide: 0 });
       continue;
     }
-    const image = images.get(element.id);
-    if (!image) continue;
+    const loaded = images.get(element.id);
+    if (!loaded) continue;
+    const nodes: Konva.Node[] = [];
     const border = getBorder(element);
-    if (border) content.add(new Konva.Rect({ ...getBorderRect(element, border), perfectDrawEnabled: false }));
-    content.add(drawPhoto(element, image));
+    if (border) nodes.push(new Konva.Rect({ ...getBorderRect(element, border), perfectDrawEnabled: false }));
+    const { node, imageNode } = drawPhoto(element, loaded.image);
+    nodes.push(node);
+    entries.push({ nodes, photo: new RendererPhoto(loaded.url, loaded.image, imageNode), firstSlide: 0, lastSlide: 0 });
   }
+  for (const entry of entries) {
+    content.add(...(entry.nodes as Array<Konva.Shape | Konva.Group>));
+    const span = slideSpan(entry.nodes, content, slideWidth);
+    entry.firstSlide = span.first;
+    entry.lastSlide = span.last;
+  }
+  const onSlide = (entry: SlideEntry, slideIndex: number) =>
+    slideIndex >= entry.firstSlide && slideIndex <= entry.lastSlide;
 
-  // Shift the layer so the requested slide sits in the stage window, and
-  // describe that window for Konva's encoders.
-  const frameSlide = (slideIndex: number, { pixelRatio, format, quality }: RenderOptions) => {
-    layer.x(-slideIndex * slideWidth);
-    return {
-      x: 0,
-      y: 0,
-      width: slideWidth,
-      height: DESIGN_HEIGHT,
-      pixelRatio,
-      mimeType: format === 'png' ? 'image/png' : 'image/jpeg',
-      quality: format === 'jpeg' ? quality : undefined,
-    };
+  const photosOn = (slideIndex: number): RendererPhoto[] =>
+    entries.filter((entry) => entry.photo && onSlide(entry, slideIndex)).map((entry) => entry.photo!);
+
+  /** Load and decode a slide's photos off the main thread, before it's drawn. */
+  const prepare = async (slideIndex: number): Promise<void> => {
+    await Promise.all(photosOn(slideIndex).map((photo) => photo.prepare()));
   };
+
+  /**
+   * Free photos no slide after `slideIndex` needs. Exports draw slides in
+   * order; a later out-of-order render just reloads what it needs.
+   */
+  const releaseThrough = (slideIndex: number): void => {
+    for (const entry of entries) {
+      if (entry.photo && entry.lastSlide <= slideIndex) entry.photo.release();
+    }
+  };
+
+  // Every slide is drawn into the layer's own canvas, resized once to the
+  // output size and reused. Konva's toBlob/toDataURL would allocate three
+  // fresh full-size canvases per slide (stage, layer, layer buffer) that are
+  // only freed when garbage collection gets round to them. At export sizes
+  // that is ~150 MB a slide, and WebKit caps total canvas memory: past the
+  // cap a new canvas silently draws nothing, so later slides came out blank.
+  const output = layer.getCanvas();
+  const drawSlide = (slideIndex: number, pixelRatio: number): HTMLCanvasElement => {
+    if (output.getPixelRatio() !== pixelRatio) output.setPixelRatio(pixelRatio);
+    for (const entry of entries) {
+      const isVisible = onSlide(entry, slideIndex);
+      for (const node of entry.nodes) node.visible(isVisible);
+    }
+    layer.x(-slideIndex * slideWidth);
+    layer.drawScene();
+    return output._canvas;
+  };
+  const mimeTypeFor = (format: RenderOptions['format']) => (format === 'png' ? 'image/png' : 'image/jpeg');
 
   return {
     missingElementIds: missing,
-    render: (slideIndex, options) => stage.toDataURL(frameSlide(slideIndex, options)),
-    // Konva draws to its canvas synchronously inside toBlob, so the layer
-    // shift can't be disturbed by a later call while the encode runs.
-    renderBlob: async (slideIndex, options) => {
-      const blob = await stage.toBlob(frameSlide(slideIndex, options));
-      if (!(blob instanceof Blob)) throw new Error(`Slide ${slideIndex + 1} couldn't be encoded`);
-      return blob;
+    render: (slideIndex, { pixelRatio, format, quality }) => {
+      if (photosOn(slideIndex).some((photo) => !photo.isLoaded)) {
+        throw new Error('render() after renderBlob released its photos; use renderBlob');
+      }
+      const canvas = drawSlide(slideIndex, pixelRatio);
+      if (isBlankCanvas(canvas)) throw new Error(`Slide ${slideIndex + 1} ${BLANK_RENDER_MESSAGE}`);
+      return canvas.toDataURL(mimeTypeFor(format), format === 'jpeg' ? quality : undefined);
     },
+    // The next slide is only drawn after this promise settles (callers await
+    // it), so the encode always reads this slide's pixels.
+    renderBlob: async (slideIndex, { pixelRatio, format, quality }) => {
+      await prepare(slideIndex);
+      const canvas = drawSlide(slideIndex, pixelRatio);
+      const encoding = encodeCanvas(canvas, mimeTypeFor(format), format === 'jpeg' ? quality : undefined);
+      // Decode the next slide's photos while this one encodes. A failure
+      // surfaces when that slide awaits its own prepare().
+      prepare(slideIndex + 1).catch(() => undefined);
+      try {
+        const blob = await encoding;
+        releaseThrough(slideIndex);
+        return blob;
+      } catch (error) {
+        if (error instanceof BlankRenderError) throw new Error(`Slide ${slideIndex + 1} ${error.message}`);
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new Error(`Slide ${slideIndex + 1} couldn't be encoded: ${reason}`);
+      }
+    },
+    // Konva releases the layer canvas's memory on destroy.
     destroy: () => stage.destroy(),
   };
 }
