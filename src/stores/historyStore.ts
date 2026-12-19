@@ -7,7 +7,8 @@ import type {
   HistoryConfig,
   DeletedAssetInfo,
 } from '../types/history';
-import { updateProject } from '../services/tauri';
+import { DEFAULT_HISTORY_CONFIG } from '../types/history';
+import { persistProjectNow } from '../services/projectPersistence';
 import { preserveLiveThumbnails } from '../utils/projectMerge';
 import {
   softDeleteAsset,
@@ -45,7 +46,6 @@ interface HistoryState {
   undo: () => void;
   redo: () => void;
   clear: () => void;
-  setConfig: (config: Partial<HistoryConfig>) => void;
 
   // Asset management
   trackDeletedAsset: (info: DeletedAssetInfo) => void;
@@ -60,9 +60,6 @@ interface HistoryState {
   // leaving one parks its stack and returning restores it.
   exportSession: () => HistorySessionState;
   importSession: (session: HistorySessionState) => void;
-
-  // Internal helpers
-  _setUndoRedoInProgress: (value: boolean) => void;
 }
 
 /** One project's undo stack, as parked while that project is in the background. */
@@ -71,12 +68,6 @@ export interface HistorySessionState {
   currentIndex: number;
   deletedAssets: Map<string, DeletedAssetInfo>;
 }
-
-const DEFAULT_CONFIG: HistoryConfig = {
-  maxEntries: 50,
-  debounceMs: 300,
-  hotTierSize: 5,
-};
 
 // Debounce timeout reference (module level to persist across renders)
 let debounceTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -165,7 +156,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
   entries: [],
   currentIndex: -1,
   isUndoRedoInProgress: false,
-  config: DEFAULT_CONFIG,
+  config: DEFAULT_HISTORY_CONFIG,
   deletedAssets: new Map(),
   pendingSnapshot: null,
   pendingContext: null,
@@ -291,9 +282,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
 
       // Async backend sync
       queueMicrotask(() => {
-        updateProject(restoredProject).catch((err) =>
-          console.error('Failed to persist undo:', err)
-        );
+        void persistProjectNow();
       });
     } else {
       set({ isUndoRedoInProgress: false });
@@ -339,9 +328,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
 
       // Async backend sync
       queueMicrotask(() => {
-        updateProject(restoredProject).catch((err) =>
-          console.error('Failed to persist redo:', err)
-        );
+        void persistProjectNow();
       });
     } else {
       set({ isUndoRedoInProgress: false });
@@ -354,7 +341,11 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
       debounceTimeout = null;
     }
 
-    // Clear pending deletions (files stay on disk until project closes)
+    // Forget the soft-delete tracking WITHOUT deleting: clear() runs right
+    // after leaveProject parked this stack (exportSession), and the parked
+    // stack can still undo into those files. Files are deleted when the
+    // stack is really discarded — releaseHistoryAssets() on unload — or, if
+    // the app quits first, by the startup sweep (services/assetSweep).
     clearPendingDeletions(false);
 
     set({
@@ -385,12 +376,6 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
       currentIndex: session.currentIndex,
       deletedAssets: new Map(session.deletedAssets),
     });
-  },
-
-  setConfig: (newConfig: Partial<HistoryConfig>) => {
-    set((state) => ({
-      config: { ...state.config, ...newConfig },
-    }));
   },
 
   trackDeletedAsset: (info: DeletedAssetInfo) => {
@@ -424,10 +409,6 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
       return { deletedAssets: newMap };
     });
   },
-
-  _setUndoRedoInProgress: (value: boolean) => {
-    set({ isUndoRedoInProgress: value });
-  },
 }));
 
 /**
@@ -450,26 +431,27 @@ function commitEntry(
 
   // Truncate any redo entries (we're branching from current point)
   const truncatedEntries = entries.slice(0, currentIndex + 1);
+  const discardedRedo = entries.slice(currentIndex + 1);
 
-  // Find assets in truncated entries that need cleanup
-  const assetsToCleanup: string[] = [];
-  const truncatedAssetPaths = new Set<string>();
+  // Assets anything can still reach: the remaining entries, the new entry,
+  // and the live project (an embed can land in it without a history push).
+  const liveProject = getProjectStore?.().project ?? null;
+  const reachable = assetPathsOf(liveProject?.elements ?? []);
+  for (const entry of truncatedEntries) addAssetPaths(reachable, entry.snapshot.elements);
+  addAssetPaths(reachable, snapshot.elements);
 
-  // Collect all asset paths in remaining history
-  for (const entry of truncatedEntries) {
-    for (const el of entry.snapshot.elements) {
-      if (el.assetPath) truncatedAssetPaths.add(el.assetPath);
-    }
-  }
-  // Also include new entry
-  for (const el of snapshot.elements) {
-    if (el.assetPath) truncatedAssetPaths.add(el.assetPath);
-  }
+  const assetsToCleanup = new Set<string>();
 
-  // Find deleted assets that are no longer referenced
+  // Deleted assets that are no longer referenced
   for (const [assetPath] of deletedAssets) {
-    if (!truncatedAssetPaths.has(assetPath)) {
-      assetsToCleanup.push(assetPath);
+    if (!reachable.has(assetPath)) assetsToCleanup.add(assetPath);
+  }
+
+  // Assets only the discarded redo branch used (e.g. a photo dropped and
+  // then undone): no undo or redo can reach them any more.
+  for (const entry of discardedRedo) {
+    for (const el of entry.snapshot.elements) {
+      if (el.assetPath && !reachable.has(el.assetPath)) assetsToCleanup.add(el.assetPath);
     }
   }
 
@@ -480,38 +462,63 @@ function commitEntry(
   let finalEntries = newEntries;
   if (newEntries.length > config.maxEntries) {
     const prunedEntries = newEntries.slice(0, newEntries.length - config.maxEntries);
+    finalEntries = newEntries.slice(-config.maxEntries);
 
     // Find assets in pruned entries that need cleanup
-    const remainingAssetPaths = new Set<string>();
-    for (const entry of newEntries.slice(-config.maxEntries)) {
-      for (const el of entry.snapshot.elements) {
-        if (el.assetPath) remainingAssetPaths.add(el.assetPath);
-      }
-    }
+    const remainingAssetPaths = assetPathsOf(liveProject?.elements ?? []);
+    for (const entry of finalEntries) addAssetPaths(remainingAssetPaths, entry.snapshot.elements);
 
     for (const entry of prunedEntries) {
       for (const el of entry.snapshot.elements) {
-        if (el.assetPath && !remainingAssetPaths.has(el.assetPath)) {
-          // Check if this asset is in deletedAssets (was deleted by user)
-          if (deletedAssets.has(el.assetPath)) {
-            assetsToCleanup.push(el.assetPath);
-          }
+        // Only assets the user deleted (tracked) are removed here; the
+        // redo-branch case above covers assets of undone additions.
+        if (el.assetPath && !remainingAssetPaths.has(el.assetPath) && deletedAssets.has(el.assetPath)) {
+          assetsToCleanup.add(el.assetPath);
         }
       }
     }
-
-    finalEntries = newEntries.slice(-config.maxEntries);
   }
 
   // Schedule async cleanup if needed
-  if (assetsToCleanup.length > 0) {
-    scheduleAssetCleanup(assetsToCleanup);
+  if (assetsToCleanup.size > 0) {
+    scheduleAssetCleanup([...assetsToCleanup], liveProject?.id);
+    const remainingDeleted = new Map(deletedAssets);
+    for (const path of assetsToCleanup) remainingDeleted.delete(path);
+    set({ deletedAssets: remainingDeleted });
   }
 
   set({
     entries: finalEntries,
     currentIndex: finalEntries.length - 1,
   });
+}
+
+function addAssetPaths(into: Set<string>, elements: ReadonlyArray<{ assetPath?: string }>): void {
+  for (const el of elements) {
+    if (el.assetPath) into.add(el.assetPath);
+  }
+}
+
+function assetPathsOf(elements: ReadonlyArray<{ assetPath?: string }>): Set<string> {
+  const paths = new Set<string>();
+  addAssetPaths(paths, elements);
+  return paths;
+}
+
+/**
+ * A project's undo stack is being thrown away for good (its parked session
+ * unloaded). Every embedded asset that only history could still reach —
+ * soft-deleted ones and those of undone additions — is now unreachable:
+ * delete the ones the project's current state doesn't use.
+ *
+ * Call with the project's LATEST state (the parked copy), never a snapshot.
+ */
+export function releaseHistoryAssets(project: Project, session: HistorySessionState): void {
+  const inUse = assetPathsOf(project.elements);
+  const candidates = new Set<string>(session.deletedAssets.keys());
+  for (const entry of session.entries) addAssetPaths(candidates, entry.snapshot.elements);
+  const unreachable = [...candidates].filter((path) => !inUse.has(path));
+  scheduleAssetCleanup(unreachable, project.id);
 }
 
 // Note: there are deliberately no `useCanUndo`/`useCanRedo` selectors here.

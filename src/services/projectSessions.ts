@@ -1,6 +1,6 @@
 import { convertFileSrc } from '@tauri-apps/api/core';
 import type { Project } from '../types';
-import type { HistorySessionState } from '../stores/historyStore';
+import { releaseHistoryAssets, type HistorySessionState } from '../stores/historyStore';
 import { getProjectUnloadDelayMs } from '../stores/preferencesStore';
 import { evictImages, getCachedImage } from '../utils/imageCache';
 
@@ -69,6 +69,9 @@ function unload(projectId: string): void {
   if (!entry) return;
   if (entry.timer) clearTimeout(entry.timer);
   parked.delete(projectId);
+  // The parked undo stack is gone for good: delete asset files that only it
+  // could still have restored.
+  releaseHistoryAssets(entry.session.project, entry.session.history);
   evictImages(entry.session.images.keys());
 }
 

@@ -76,11 +76,9 @@ export interface DeletedAssetInfo {
 export interface HistoryConfig {
   maxEntries: number;
   debounceMs: number;
-  hotTierSize: number; // Entries to keep assets in memory
 }
 
 export const DEFAULT_HISTORY_CONFIG: HistoryConfig = {
   maxEntries: 50,
   debounceMs: 300,
-  hotTierSize: 5,
 };

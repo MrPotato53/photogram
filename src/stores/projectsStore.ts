@@ -14,6 +14,7 @@ import { usePreferencesStore } from './preferencesStore';
 import { buildFirstSlide } from '../utils/projectDefaults';
 import { getSlideWidth } from '../utils/designConstants';
 import { discardParkedSession, updateParkedProjects } from '../services/projectSessions';
+import { discardPendingSave } from '../services/projectPersistence';
 import { createUndoStack } from '../utils/undo/undoStack';
 
 /**
@@ -108,6 +109,8 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       await apiDeleteProject(id);
       // Don't let a copy held in memory outlive the project.
       discardParkedSession(id);
+      // A save still pending for it has nowhere to go (it would only fail).
+      discardPendingSave(id);
       set((state) => ({
         projects: state.projects.filter((p) => p.id !== id),
       }));

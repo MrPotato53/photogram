@@ -4,6 +4,7 @@ import { useTabsStore } from '../stores/tabsStore';
 import { useTaskStore, isTaskActive } from '../stores/taskStore';
 import { useShortcutsStore } from '../stores/shortcutsStore';
 import { PreferencesModal } from './PreferencesModal';
+import { SaveStatusIndicator } from './SaveStatusIndicator';
 import type { Tab } from '../types';
 
 const RING_RADIUS = 5;
@@ -33,7 +34,7 @@ function TabTaskIndicator({ projectId }: { projectId: string }) {
         r={RING_RADIUS}
         fill="none"
         strokeWidth="2"
-        className="stroke-blue-500 transition-all duration-150"
+        className="stroke-theme-accent transition-all duration-150"
         strokeDasharray={RING_CIRCUMFERENCE}
         strokeDashoffset={RING_CIRCUMFERENCE * (1 - progress)}
         strokeLinecap="round"
@@ -80,6 +81,7 @@ export function TabBar() {
           />
         ))}
       </div>
+      <SaveStatusIndicator />
       <PreferencesButton />
     </div>
   );
@@ -162,9 +164,11 @@ function TabItem({ tab, isActive, onClick, onClose }: TabItemProps) {
                 e.stopPropagation();
                 onClose();
               }}
+              aria-label={`Close ${tab.projectName}`}
+              title="Close tab"
               className={clsx(
                 'p-0.5 rounded',
-                'opacity-0 group-hover:opacity-100',
+                'opacity-0 group-hover:opacity-100 focus-visible:opacity-100',
                 'hover:bg-theme-bg-tertiary text-theme-text-muted hover:text-theme-text',
                 'transition-all'
               )}

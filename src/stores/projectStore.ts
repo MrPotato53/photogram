@@ -15,7 +15,6 @@ interface ProjectState {
   error: string | null;
 
   loadProject: (id: string) => Promise<void>;
-  refreshProject: () => Promise<void>;
   setProject: (project: Project, context?: HistoryOperationContext) => void;
   setProjectSilent: (project: Project) => void;
   /** Install an in-memory project without a disk read (reopening a parked one). */
@@ -24,7 +23,7 @@ interface ProjectState {
   clearProject: () => void;
 }
 
-export const useProjectStore = create<ProjectState>((set, get) => ({
+export const useProjectStore = create<ProjectState>((set) => ({
   project: null,
   isLoading: true,
   error: null,
@@ -56,18 +55,6 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       console.error('Failed to load project:', error);
       if (latestRequestedProjectId !== id) return;
       set({ error: String(error), isLoading: false });
-    }
-  },
-
-  refreshProject: async () => {
-    const { project } = get();
-    if (!project) return;
-    try {
-      const refreshedProject = await getProject(project.id);
-      set({ project: refreshedProject });
-      // Note: refresh doesn't add to history (it's a sync, not user action)
-    } catch (error) {
-      console.error('Failed to refresh project:', error);
     }
   },
 

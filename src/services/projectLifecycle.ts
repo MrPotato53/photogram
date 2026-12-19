@@ -60,6 +60,10 @@ export async function openProject(projectId: string): Promise<void> {
  * depended on the editor being open.
  */
 export function leaveProject(projectId: string): void {
+  // A crop session in progress is abandoned, not applied: restore the
+  // element BEFORE reading the project, or the un-applied framing would be
+  // persisted and parked as if the user had pressed Apply.
+  useCropStore.getState().cancelCropMode();
   const project = useProjectStore.getState().project;
   if (!project || project.id !== projectId) {
     // Left before it finished loading; make sure the late result is dropped.
@@ -67,7 +71,6 @@ export function leaveProject(projectId: string): void {
     return;
   }
 
-  useCropStore.getState().exitCropMode();
   flushPersistProject();
 
   // Capture the final state in the thumbnail NOW rather than after the

@@ -1,9 +1,14 @@
 import { create } from 'zustand';
 import type { Element } from '../types';
-import { updateProject, embedElementAsset } from '../services/tauri';
-import { schedulePersistProject } from '../services/projectPersistence';
+import type { Project } from '../types';
+import { embedElementAsset } from '../services/tauri';
+import { persistProjectNow, schedulePersistProject } from '../services/projectPersistence';
+import { withOwnAssetCopy } from '../services/elementAssets';
+import { getGroupRotatedBounds } from '../utils/coordinates';
+import { nextZIndex } from '../utils/zIndex';
 import { useProjectStore } from './projectStore';
 import { useCropStore } from './cropStore';
+import { settleCropForProjectWrite } from './cropWriteGuard';
 import { useClipboardStore } from './clipboardStore';
 import { useHistoryStore } from './historyStore';
 
@@ -31,6 +36,10 @@ interface ElementState {
   // on confirm.
   updateElementLocal: (elementId: string, updates: Partial<Element>) => void;
   removeElement: (elementId: string) => Promise<void>;
+  // Lock / unlock: a locked element can be selected (so it can be
+  // unlocked) but not moved, transformed, cropped, deleted or dropped onto.
+  // One undo step, persisted.
+  toggleLock: (elementId: string) => void;
   reorderElements: (orderedIds: string[]) => Promise<void>;
   // Local-only reorder for live preview during layer drag. Same zIndex
   // math as reorderElements but skips the backend round-trip and history
@@ -45,6 +54,18 @@ interface ElementState {
   pasteElements: (options?: { centerX?: number; centerY?: number }) => Promise<string[]>;
   // In-place duplicate (Cmd+D). Does not touch the clipboard.
   duplicateSelectedElement: () => Promise<string | null>;
+}
+
+/**
+ * The project to apply a change to after an await (asset copies): the
+ * latest store state, never the copy read before the await — anything that
+ * landed meanwhile (a drag, a nudge, thumbnails) must survive. Null when
+ * the user has switched to another project. Re-settles crop, which may have
+ * been entered during the await.
+ */
+function latestProject(projectId: string): Project | null {
+  const project = settleCropForProjectWrite();
+  return project && project.id === projectId ? project : null;
 }
 
 export const useElementStore = create<ElementState>((set, get) => ({
@@ -68,7 +89,8 @@ export const useElementStore = create<ElementState>((set, get) => ({
   },
 
   addElement: async (element: Element) => {
-    const project = useProjectStore.getState().project;
+    // Whole-project write: cancels an in-progress crop first.
+    const project = settleCropForProjectWrite();
     if (!project) return;
 
     let elementWithAsset = { ...element };
@@ -87,22 +109,14 @@ export const useElementStore = create<ElementState>((set, get) => ({
       }
     }
 
-    const updatedProject = {
-      ...project,
-      elements: [...project.elements, elementWithAsset],
-    };
-
-    try {
-      const savedProject = await updateProject(updatedProject);
-      useProjectStore.getState().setProject(savedProject, {
-        source: 'element',
-        actionType: 'add',
-        elementId: element.id,
-      });
-      set({ selectedElementId: element.id });
-    } catch (error) {
-      console.error('Failed to add element:', error);
-    }
+    const latest = latestProject(project.id);
+    if (!latest) return;
+    useProjectStore.getState().setProject(
+      { ...latest, elements: [...latest.elements, elementWithAsset] },
+      { source: 'element', actionType: 'add', elementId: element.id }
+    );
+    set({ selectedElementId: element.id });
+    void persistProjectNow();
   },
 
   updateElementLocal: (elementId: string, updates: Partial<Element>) => {
@@ -162,42 +176,59 @@ export const useElementStore = create<ElementState>((set, get) => ({
 
     // Find the element to get its asset path before removing
     const elementToRemove = project.elements.find((e) => e.id === elementId);
+    // Locked elements can't be deleted — every delete surface goes through here.
+    if (elementToRemove?.locked) return;
 
-    const updatedProject = {
-      ...project,
-      elements: project.elements.filter((e) => e.id !== elementId),
-    };
+    if (!elementToRemove) return;
 
-    try {
-      const savedProject = await updateProject(updatedProject);
-      useProjectStore.getState().setProject(savedProject, {
-        source: 'element',
-        actionType: 'delete',
-        elementId,
-      });
-      set({
-        selectedElementId: selectedElementId === elementId ? null : selectedElementId,
-      });
+    useProjectStore.getState().setProject(
+      { ...project, elements: project.elements.filter((e) => e.id !== elementId) },
+      { source: 'element', actionType: 'delete', elementId }
+    );
+    set({
+      selectedElementId: selectedElementId === elementId ? null : selectedElementId,
+    });
 
-      // Exit crop mode if the deleted element was being cropped
-      if (cropModeElementId === elementId) {
-        useCropStore.getState().exitCropMode();
-      }
-
-      // Track deleted asset for undo support (don't delete file yet)
-      // File will be deleted when entry falls off history stack
-      if (elementToRemove?.assetPath) {
-        useHistoryStore
-          .getState()
-          .trackOrphanedAsset(elementToRemove.assetPath, elementToRemove.mediaId);
-      }
-    } catch (error) {
-      console.error('Failed to remove element:', error);
+    // Exit crop mode if the deleted element was being cropped
+    if (cropModeElementId === elementId) {
+      useCropStore.getState().exitCropMode();
     }
+
+    // Track deleted asset for undo support (don't delete file yet)
+    // File will be deleted when entry falls off history stack
+    if (elementToRemove.assetPath) {
+      useHistoryStore
+        .getState()
+        .trackOrphanedAsset(elementToRemove.assetPath, elementToRemove.mediaId);
+    }
+    void persistProjectNow();
+  },
+
+  toggleLock: (elementId: string) => {
+    const project = useProjectStore.getState().project;
+    if (!project) return;
+    // The cropping element holds transient crop values; recording a history
+    // entry now would bake them in (same rule as useCanvasKeyboard's gate).
+    if (useCropStore.getState().cropModeElementId === elementId) return;
+
+    const element = project.elements.find((e) => e.id === elementId);
+    if (!element) return;
+
+    const updatedElements = project.elements.map((e) =>
+      e.id === elementId ? { ...e, locked: !e.locked } : e
+    );
+    // 'element' (not 'transform') source: a discrete step, never merged
+    // with a neighbouring move by the transform debounce.
+    useProjectStore.getState().setProject(
+      { ...project, elements: updatedElements },
+      { source: 'element', actionType: 'update', elementId }
+    );
+    schedulePersistProject();
   },
 
   reorderElements: async (orderedIds: string[]) => {
-    const project = useProjectStore.getState().project;
+    // Whole-project write: cancels an in-progress crop first.
+    const project = settleCropForProjectWrite();
     if (!project) return;
 
     // Create a map of elements by ID
@@ -217,20 +248,11 @@ export const useElementStore = create<ElementState>((set, get) => ({
     const orderedIdSet = new Set(orderedIds);
     const remainingElements = project.elements.filter((e) => !orderedIdSet.has(e.id));
 
-    const updatedProject = {
-      ...project,
-      elements: [...reorderedElements, ...remainingElements],
-    };
-
-    try {
-      const savedProject = await updateProject(updatedProject);
-      useProjectStore.getState().setProject(savedProject, {
-        source: 'reorder',
-        actionType: 'reorder',
-      });
-    } catch (error) {
-      console.error('Failed to reorder elements:', error);
-    }
+    useProjectStore.getState().setProject(
+      { ...project, elements: [...reorderedElements, ...remainingElements] },
+      { source: 'reorder', actionType: 'reorder' }
+    );
+    void persistProjectNow();
   },
 
   reorderElementsLocal: (orderedIds: string[]) => {
@@ -342,19 +364,14 @@ export const useElementStore = create<ElementState>((set, get) => ({
 
     const PASTE_OFFSET = 20; // pixels for keyboard paste offset
 
-    // Calculate the center point of the original elements
-    const originalElements = clipboardData;
-    const bounds = originalElements.reduce(
-      (acc, el) => ({
-        minX: Math.min(acc.minX, el.x),
-        minY: Math.min(acc.minY, el.y),
-        maxX: Math.max(acc.maxX, el.x + el.width),
-        maxY: Math.max(acc.maxY, el.y + el.height),
-      }),
-      { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity }
-    );
-    const originalCenterX = (bounds.minX + bounds.maxX) / 2;
-    const originalCenterY = (bounds.minY + bounds.maxY) / 2;
+    // Centre of the originals' VISIBLE footprint. Elements rotate about
+    // their top-left anchor, so a rotated element's unrotated box is not
+    // where it appears; centring on that box would land a right-click paste
+    // up to a full dimension away from the cursor.
+    const bounds = getGroupRotatedBounds(clipboardData);
+    if (!bounds) return [];
+    const originalCenterX = bounds.x + bounds.width / 2;
+    const originalCenterY = bounds.y + bounds.height / 2;
 
     // Determine paste position
     let targetCenterX: number;
@@ -375,63 +392,38 @@ export const useElementStore = create<ElementState>((set, get) => ({
     const offsetY = targetCenterY - originalCenterY;
 
     // Generate new IDs and apply position offset
-    const maxZIndex = project.elements.length > 0
-      ? Math.max(...project.elements.map((e) => e.zIndex))
-      : -1;
-
-    const newElements: Element[] = clipboardData.map((element, index) => ({
+    const newElements: Element[] = clipboardData.map((element) => ({
       ...element,
       id: crypto.randomUUID(),
       x: element.x + offsetX,
       y: element.y + offsetY,
-      zIndex: maxZIndex + 1 + index,
     }));
 
-    // Batch add all elements and embed assets
+    // Each pasted photo gets its own asset file (never the clipboard
+    // source's, which may even belong to another project).
     const elementsWithAssets: Element[] = [];
     for (const element of newElements) {
-      let elementWithAsset = { ...element };
-
-      // For photo elements, embed the source image as a project asset
-      if (element.type === 'photo' && element.mediaId) {
-        const media = project.mediaPool.find((m) => m.id === element.mediaId);
-        if (media) {
-          try {
-            const assetPath = await embedElementAsset(project.id, element.id, media.filePath);
-            elementWithAsset.assetPath = assetPath;
-          } catch (error) {
-            console.error('Failed to embed asset:', error);
-          }
-        }
-      }
-
-      elementsWithAssets.push(elementWithAsset);
+      elementsWithAssets.push(await withOwnAssetCopy(project, element));
     }
 
-    // Single project update with all pasted elements
-    const updatedProject = {
-      ...project,
-      elements: [...project.elements, ...elementsWithAssets],
-    };
+    // Stack order is taken from the latest state: layers may have been
+    // added while the asset copies ran.
+    const latest = latestProject(project.id);
+    if (!latest) return [];
+    const baseZIndex = nextZIndex(latest.elements);
+    const stacked = elementsWithAssets.map((element, index) => ({
+      ...element,
+      zIndex: baseZIndex + index,
+    }));
 
-    try {
-      const savedProject = await updateProject(updatedProject);
-      // Single history entry for all pasted elements
-      useProjectStore.getState().setProject(savedProject, {
-        source: 'paste',
-        actionType: 'paste',
-      });
-
-      // Select the first pasted element
-      if (newElements.length > 0) {
-        set({ selectedElementId: newElements[0].id });
-      }
-
-      return newElements.map((e) => e.id);
-    } catch (error) {
-      console.error('Failed to paste elements:', error);
-      return [];
-    }
+    // Single history entry for all pasted elements
+    useProjectStore.getState().setProject(
+      { ...latest, elements: [...latest.elements, ...stacked] },
+      { source: 'paste', actionType: 'paste' }
+    );
+    if (stacked.length > 0) set({ selectedElementId: stacked[0].id });
+    void persistProjectNow();
+    return stacked.map((e) => e.id);
   },
 
   duplicateSelectedElement: async () => {
@@ -443,50 +435,26 @@ export const useElementStore = create<ElementState>((set, get) => ({
     if (!element) return null;
 
     const PASTE_OFFSET = 20;
-    const maxZIndex = project.elements.length > 0
-      ? Math.max(...project.elements.map((e) => e.zIndex))
-      : -1;
 
-    const newElement: Element = {
+    // Photo elements need their own embedded asset copy so the two elements
+    // don't share a file path (deleting one would dangle the other).
+    const copy = await withOwnAssetCopy(project, {
       ...element,
       id: crypto.randomUUID(),
       x: element.x + PASTE_OFFSET,
       y: element.y + PASTE_OFFSET,
-      zIndex: maxZIndex + 1,
-    };
+    });
 
-    // Photo elements need their own embedded asset copy so the two elements
-    // don't share a file path (deleting one would dangle the other).
-    if (newElement.type === 'photo' && newElement.mediaId) {
-      const media = project.mediaPool.find((m) => m.id === newElement.mediaId);
-      if (media) {
-        try {
-          const assetPath = await embedElementAsset(project.id, newElement.id, media.filePath);
-          newElement.assetPath = assetPath;
-        } catch (error) {
-          console.error('Failed to embed asset for duplicate:', error);
-        }
-      }
-    }
-
-    const updatedProject = {
-      ...project,
-      elements: [...project.elements, newElement],
-    };
-
-    try {
-      const savedProject = await updateProject(updatedProject);
-      useProjectStore.getState().setProject(savedProject, {
-        source: 'element',
-        actionType: 'duplicate',
-        elementId: newElement.id,
-      });
-      set({ selectedElementId: newElement.id });
-      return newElement.id;
-    } catch (error) {
-      console.error('Failed to duplicate element:', error);
-      return null;
-    }
+    const latest = latestProject(project.id);
+    if (!latest) return null;
+    const newElement = { ...copy, zIndex: nextZIndex(latest.elements) };
+    useProjectStore.getState().setProject(
+      { ...latest, elements: [...latest.elements, newElement] },
+      { source: 'element', actionType: 'duplicate', elementId: newElement.id }
+    );
+    set({ selectedElementId: newElement.id });
+    void persistProjectNow();
+    return newElement.id;
   },
 }));
 

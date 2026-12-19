@@ -1,7 +1,10 @@
 import { create } from 'zustand';
 import { v4 as uuidv4 } from 'uuid';
 import type { Slide, Template, Element } from '../types';
-import { updateProject, embedElementAsset } from '../services/tauri';
+import { persistProjectNow } from '../services/projectPersistence';
+import { withOwnAssetCopy } from '../services/elementAssets';
+import { MAX_SLIDES } from '../constants/canvasLayout';
+import { nextZIndex } from '../utils/zIndex';
 import { getSlideWidth } from '../utils/designConstants';
 import { getSlideIndexFromCenter } from '../utils/slideUtils';
 import { getRotatedBounds } from '../utils/coordinates';
@@ -10,6 +13,8 @@ import { slideFromTemplate } from '../utils/templateSlide';
 import { useProjectStore } from './projectStore';
 import { useHistoryStore } from './historyStore';
 import { useElementStore } from './elementStore';
+import { useCropStore } from './cropStore';
+import { settleCropForProjectWrite } from './cropWriteGuard';
 import type { AspectRatio } from '../types';
 
 // Home slide = the slide under the element's CENTER — the same rule the
@@ -57,11 +62,12 @@ export const useSlideStore = create<SlideState>((set, get) => ({
   },
 
   addSlide: async () => {
-    const project = useProjectStore.getState().project;
+    const peek = useProjectStore.getState().project;
+    if (!peek || peek.slides.length >= MAX_SLIDES) return;
+    const project = settleCropForProjectWrite();
     if (!project) return;
 
-    // Maximum 20 slides
-    if (project.slides.length >= 20) return;
+    if (project.slides.length >= MAX_SLIDES) return;
 
     const newSlideIndex = project.slides.length;
     const newSlide: Slide = {
@@ -76,34 +82,28 @@ export const useSlideStore = create<SlideState>((set, get) => ({
       slides: [...project.slides, newSlide],
     };
 
-    try {
-      const savedProject = await updateProject(updatedProject);
-      useProjectStore.getState().setProject(savedProject, {
-        source: 'slide',
-        actionType: 'add',
-      });
-      set({ currentSlideIndex: newSlideIndex });
-    } catch (error) {
-      console.error('Failed to add slide:', error);
-    }
+    useProjectStore.getState().setProject(updatedProject, {
+      source: 'slide',
+      actionType: 'add',
+    });
+    set({ currentSlideIndex: newSlideIndex });
+    void persistProjectNow();
   },
 
   addSlideWithTemplate: async (template: Template) => {
-    const project = useProjectStore.getState().project;
+    const peek = useProjectStore.getState().project;
+    if (!peek || peek.slides.length >= MAX_SLIDES) return;
+    const project = settleCropForProjectWrite();
     if (!project) return;
 
-    // Maximum 20 slides
-    if (project.slides.length >= 20) return;
+    if (project.slides.length >= MAX_SLIDES) return;
 
     const newSlideIndex = project.slides.length;
-    const maxZIndex = project.elements.length > 0
-      ? Math.max(...project.elements.map((el) => el.zIndex))
-      : -1;
     const { slide: newSlide, elements: newElements } = slideFromTemplate(template, {
       slideIndex: newSlideIndex,
       designWidth: getSlideWidth(project.aspectRatio),
       previousSlide: project.slides[project.slides.length - 1],
-      baseZIndex: maxZIndex + 1,
+      baseZIndex: nextZIndex(project.elements),
     });
 
     const updatedProject = {
@@ -112,20 +112,18 @@ export const useSlideStore = create<SlideState>((set, get) => ({
       elements: [...project.elements, ...newElements],
     };
 
-    try {
-      const savedProject = await updateProject(updatedProject);
-      useProjectStore.getState().setProject(savedProject, {
-        source: 'template',
-        actionType: 'apply',
-      });
-      set({ currentSlideIndex: newSlideIndex });
-    } catch (error) {
-      console.error('Failed to add slide with template:', error);
-    }
+    useProjectStore.getState().setProject(updatedProject, {
+      source: 'template',
+      actionType: 'apply',
+    });
+    set({ currentSlideIndex: newSlideIndex });
+    void persistProjectNow();
   },
 
   removeSlide: async (slideIndex: number) => {
-    const project = useProjectStore.getState().project;
+    const peek = useProjectStore.getState().project;
+    if (!peek || peek.slides.length <= 1) return;
+    const project = settleCropForProjectWrite();
     const { currentSlideIndex } = get();
     if (!project) return;
 
@@ -169,49 +167,52 @@ export const useSlideStore = create<SlideState>((set, get) => ({
       newCurrentIndex = currentSlideIndex - 1;
     }
 
-    try {
-      const savedProject = await updateProject(updatedProject);
-      useProjectStore.getState().setProject(savedProject, {
-        source: 'slide',
-        actionType: 'delete',
-        slideIndex,
-      });
-      set({ currentSlideIndex: newCurrentIndex });
+    useProjectStore.getState().setProject(updatedProject, {
+      source: 'slide',
+      actionType: 'delete',
+      slideIndex,
+    });
+    set({ currentSlideIndex: newCurrentIndex });
 
-      // If the selected element was deleted with the slide, clear the
-      // selection so the transformer border doesn't linger on a node
-      // that no longer exists.
-      const elementStore = useElementStore.getState();
-      if (
-        elementStore.selectedElementId &&
-        removedElements.some((el) => el.id === elementStore.selectedElementId)
-      ) {
-        elementStore.selectElement(null);
-      }
-
-      // Track embedded assets of removed elements so their files are
-      // cleaned up when the deletion falls off the history stack (same
-      // pattern as elementStore.removeElement — without this, slide
-      // deletion orphans asset files on disk forever).
-      const historyStore = useHistoryStore.getState();
-      const currentEntry = historyStore.entries[historyStore.currentIndex];
-      for (const element of removedElements) {
-        if (element.assetPath) {
-          historyStore.trackDeletedAsset({
-            assetPath: element.assetPath,
-            mediaId: element.mediaId || '',
-            deletedAt: Date.now(),
-            historyEntryId: currentEntry?.id || '',
-          });
-        }
-      }
-    } catch (error) {
-      console.error('Failed to remove slide:', error);
+    // If the selected element was deleted with the slide, clear the
+    // selection so the transformer border doesn't linger on a node
+    // that no longer exists.
+    const elementStore = useElementStore.getState();
+    if (
+      elementStore.selectedElementId &&
+      removedElements.some((el) => el.id === elementStore.selectedElementId)
+    ) {
+      elementStore.selectElement(null);
     }
+
+    // Leave crop mode if the cropping element went with the slide (same
+    // as elementStore.removeElement). Otherwise cropModeElementId outlives
+    // its element: no overlay renders, every element stays undraggable,
+    // and Cmd+Z routes to the empty crop stack so the deletion can't be
+    // undone.
+    const { cropModeElementId } = useCropStore.getState();
+    if (cropModeElementId && removedElements.some((el) => el.id === cropModeElementId)) {
+      useCropStore.getState().exitCropMode();
+    }
+
+    // Track embedded assets of removed elements so their files are
+    // cleaned up when the deletion falls off the history stack (same
+    // pattern as elementStore.removeElement — without this, slide
+    // deletion orphans asset files on disk forever).
+    for (const element of removedElements) {
+      if (element.assetPath) {
+        useHistoryStore.getState().trackOrphanedAsset(element.assetPath, element.mediaId);
+      }
+    }
+    void persistProjectNow();
   },
 
   reorderSlides: async (fromIndex: number, toIndex: number) => {
-    const project = useProjectStore.getState().project;
+    const peek = useProjectStore.getState().project;
+    if (!peek || fromIndex === toIndex) return;
+    if (fromIndex < 0 || fromIndex >= peek.slides.length) return;
+    if (toIndex < 0 || toIndex >= peek.slides.length) return;
+    const project = settleCropForProjectWrite();
     const { currentSlideIndex } = get();
     if (!project) return;
     if (fromIndex === toIndex) return;
@@ -267,24 +268,21 @@ export const useSlideStore = create<SlideState>((set, get) => ({
       }
     }
 
-    try {
-      const savedProject = await updateProject(updatedProject);
-      useProjectStore.getState().setProject(savedProject, {
-        source: 'slide',
-        actionType: 'reorder',
-      });
-      set({ currentSlideIndex: newCurrentIndex });
-    } catch (error) {
-      console.error('Failed to reorder slides:', error);
-    }
+    useProjectStore.getState().setProject(updatedProject, {
+      source: 'slide',
+      actionType: 'reorder',
+    });
+    set({ currentSlideIndex: newCurrentIndex });
+    void persistProjectNow();
   },
 
   duplicateSlide: async (slideIndex: number) => {
-    const project = useProjectStore.getState().project;
+    const peek = useProjectStore.getState().project;
+    if (!peek || peek.slides.length >= MAX_SLIDES) return;
+    const project = settleCropForProjectWrite();
     if (!project) return;
 
-    // Maximum 20 slides
-    if (project.slides.length >= 20) return;
+    if (project.slides.length >= MAX_SLIDES) return;
 
     const slideWidth = getSlideWidth(project.aspectRatio);
     const slideLeft = slideIndex * slideWidth;
@@ -297,65 +295,58 @@ export const useSlideStore = create<SlideState>((set, get) => ({
       return elementRight > slideLeft && elementLeft < slideRight;
     });
 
+    // Photo elements get their own embedded asset copy so the duplicate
+    // doesn't share a file with the original — asset cleanup on history
+    // prune would delete the shared file out from under the survivor.
+    const copies: { source: Element; copy: Element }[] = [];
+    for (const element of slideElements) {
+      copies.push({ source: element, copy: await withOwnAssetCopy(project, { ...element, id: uuidv4() }) });
+    }
+
+    // Build the result from the LATEST state: the copies take time, and
+    // edits made meanwhile (a drag, a colour change) must survive. Each
+    // duplicate takes its source's current values; one deleted meanwhile
+    // is skipped, one whose photo was replaced meanwhile drops the stale
+    // asset copy (it falls back to the media file; the sweep collects it).
+    const latest = settleCropForProjectWrite();
+    if (!latest || latest.id !== project.id) return;
+    if (latest.slides.length >= MAX_SLIDES || slideIndex >= latest.slides.length) return;
     // Create new slide immediately after the source slide
     const newSlideIndex = slideIndex + 1;
     const newSlide: Slide = {
       id: uuidv4(),
       order: newSlideIndex,
-      ...inheritedBackground(project.slides[slideIndex]),
+      ...inheritedBackground(latest.slides[slideIndex]),
     };
 
-    // Duplicate elements with new IDs and positions
-    const maxZIndex = project.elements.length > 0
-      ? Math.max(...project.elements.map((el) => el.zIndex))
-      : -1;
-
-    const duplicatedElements: Element[] = [];
-    for (let index = 0; index < slideElements.length; index++) {
-      const element = slideElements[index];
-      const newElement: Element = {
-        ...element,
-        id: uuidv4(),
-        x: element.x + slideWidth, // Shift to next slide position
-        zIndex: maxZIndex + 1 + index,
-      };
-
-      // Photo elements need their own embedded asset copy so the duplicate
-      // doesn't share a file with the original — asset cleanup on history
-      // prune would delete the shared file out from under the survivor.
-      // Same pattern as elementStore.duplicateSelectedElement.
-      if (newElement.type === 'photo' && newElement.mediaId) {
-        const media = project.mediaPool.find((m) => m.id === newElement.mediaId);
-        // Prefer the media pool original; fall back to the source element's
-        // embedded asset if the media was removed from the pool.
-        const sourcePath = media?.filePath || element.assetPath;
-        try {
-          if (!sourcePath) throw new Error('No source file for asset embed');
-          newElement.assetPath = await embedElementAsset(project.id, newElement.id, sourcePath);
-        } catch (error) {
-          console.error('Failed to embed asset for slide duplicate:', error);
-          // Drop the aliased path rather than share a file with the
-          // original; the element falls back to the media pool reference.
-          newElement.assetPath = undefined;
-        }
-      }
-
-      duplicatedElements.push(newElement);
-    }
+    const latestById = new Map(latest.elements.map((e) => [e.id, e]));
+    const baseZIndex = nextZIndex(latest.elements);
+    const duplicatedElements: Element[] = copies.flatMap(({ source, copy }, index) => {
+      const current = latestById.get(source.id);
+      if (!current) return [];
+      const sameImage = current.mediaId === source.mediaId && current.assetPath === source.assetPath;
+      return [{
+        ...current,
+        id: copy.id,
+        x: current.x + slideWidth, // Shift to next slide position
+        zIndex: baseZIndex + index,
+        assetPath: sameImage ? copy.assetPath : undefined,
+      }];
+    });
 
     // Shift existing slides after the insertion point
     const updatedSlides = [
-      ...project.slides.slice(0, newSlideIndex),
+      ...latest.slides.slice(0, newSlideIndex),
       newSlide,
-      ...project.slides.slice(newSlideIndex).map((slide) => ({
+      ...latest.slides.slice(newSlideIndex).map((slide) => ({
         ...slide,
         order: slide.order + 1,
       })),
     ];
 
     // Shift elements on slides after the new slide
-    const updatedElements = project.elements.map((element) => {
-      const homeSlideIndex = getHomeSlideIndex(element, slideWidth, project.slides.length);
+    const updatedElements = latest.elements.map((element) => {
+      const homeSlideIndex = getHomeSlideIndex(element, slideWidth, latest.slides.length);
       if (homeSlideIndex >= newSlideIndex) {
         return { ...element, x: element.x + slideWidth };
       }
@@ -363,22 +354,18 @@ export const useSlideStore = create<SlideState>((set, get) => ({
     });
 
     const updatedProject = {
-      ...project,
+      ...latest,
       slides: updatedSlides,
       elements: [...updatedElements, ...duplicatedElements],
     };
 
-    try {
-      const savedProject = await updateProject(updatedProject);
-      useProjectStore.getState().setProject(savedProject, {
-        source: 'slide',
-        actionType: 'duplicate',
-        slideIndex,
-      });
-      set({ currentSlideIndex: newSlideIndex });
-    } catch (error) {
-      console.error('Failed to duplicate slide:', error);
-    }
+    useProjectStore.getState().setProject(updatedProject, {
+      source: 'slide',
+      actionType: 'duplicate',
+      slideIndex,
+    });
+    set({ currentSlideIndex: newSlideIndex });
+    void persistProjectNow();
   },
 }));
 

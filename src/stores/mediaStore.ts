@@ -1,6 +1,9 @@
 import { create } from 'zustand';
-import { importMediaFiles, updateProject } from '../services/tauri';
+import { importMediaFiles } from '../services/tauri';
+import { persistProjectNow } from '../services/projectPersistence';
 import { useProjectStore } from './projectStore';
+import { settleCropForProjectWrite } from './cropWriteGuard';
+import { withThumbnailPaths } from '../utils/projectMerge';
 
 /** One entry of the backend's `thumbnails-ready` event payload. */
 export interface ThumbnailUpdate {
@@ -117,7 +120,8 @@ export const useMediaStore = create<MediaState>((set, get) => ({
       // enough for other work (a concurrent import, a thumbnail sync, an
       // element edit) to have landed; merging into a copy captured before
       // the call would silently discard it.
-      const current = useProjectStore.getState().project;
+      // Whole-project write: cancels an in-progress crop first.
+      const current = settleCropForProjectWrite();
       if (!current || current.id !== projectId) return;
 
       // Merge new media into current project without a full reload so
@@ -152,26 +156,20 @@ export const useMediaStore = create<MediaState>((set, get) => ({
     const project = useProjectStore.getState().project;
     if (!project) return;
 
-    const byId = new Map(updates.map((u) => [u.mediaId, u.thumbnailPath]));
-    let changed = false;
-    const mediaPool = project.mediaPool.map((media) => {
-      const path = byId.get(media.id);
-      // The quality pass re-emits the SAME path over the fast pass; that is
-      // a bytes-only change, already handled by the version bump above.
-      if (path === undefined || media.thumbnailPath === path) return media;
-      changed = true;
-      return { ...media, thumbnailPath: path };
-    });
+    // The quality pass re-emits the SAME path over the fast pass; that is a
+    // bytes-only change, already handled by the version bump above, and
+    // withThumbnailPaths returns the project untouched for it.
+    const next = withThumbnailPaths(project, updates);
 
     // Silent: history snapshots share these objects by reference, and a
     // thumbnail arriving is not an undoable user action.
-    if (changed) {
-      useProjectStore.getState().setProjectSilent({ ...project, mediaPool });
+    if (next !== project) {
+      useProjectStore.getState().setProjectSilent(next);
     }
   },
 
   removeMedia: async (mediaId: string) => {
-    const project = useProjectStore.getState().project;
+    const project = settleCropForProjectWrite();
     const { selectedMediaIds } = get();
     if (!project) return;
 
@@ -181,24 +179,21 @@ export const useMediaStore = create<MediaState>((set, get) => ({
       mediaPool: project.mediaPool.filter((m) => m.id !== mediaId),
     };
 
-    try {
-      const savedProject = await updateProject(updatedProject);
-      useProjectStore.getState().setProject(savedProject, {
-        source: 'media',
-        actionType: 'delete',
-      });
-      set({
-        selectedMediaIds: selectedMediaIds.filter((id) => id !== mediaId),
-      });
-    } catch (error) {
-      console.error('Failed to remove media:', error);
-    }
+    useProjectStore.getState().setProject(updatedProject, {
+      source: 'media',
+      actionType: 'delete',
+    });
+    set({
+      selectedMediaIds: selectedMediaIds.filter((id) => id !== mediaId),
+    });
+    void persistProjectNow();
   },
 
   removeSelectedMedia: async () => {
-    const project = useProjectStore.getState().project;
     const { selectedMediaIds } = get();
-    if (!project || selectedMediaIds.length === 0) return;
+    if (selectedMediaIds.length === 0) return;
+    const project = settleCropForProjectWrite();
+    if (!project) return;
 
     // Soft delete: remove all selected from mediaPool
     const selectedIdSet = new Set(selectedMediaIds);
@@ -207,19 +202,15 @@ export const useMediaStore = create<MediaState>((set, get) => ({
       mediaPool: project.mediaPool.filter((m) => !selectedIdSet.has(m.id)),
     };
 
-    try {
-      const savedProject = await updateProject(updatedProject);
-      useProjectStore.getState().setProject(savedProject, {
-        source: 'media',
-        actionType: 'delete',
-      });
-      set({
-        selectedMediaIds: [],
-        lastSelectedMediaId: null,
-      });
-    } catch (error) {
-      console.error('Failed to remove selected media:', error);
-    }
+    useProjectStore.getState().setProject(updatedProject, {
+      source: 'media',
+      actionType: 'delete',
+    });
+    set({
+      selectedMediaIds: [],
+      lastSelectedMediaId: null,
+    });
+    void persistProjectNow();
   },
 
   isMediaInUse: (mediaId: string) => {

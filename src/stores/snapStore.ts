@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { Guide, SnapSettingsData } from '../types';
-import { updateProject } from '../services/tauri';
+import { persistProjectNow } from '../services/projectPersistence';
 import { usePreferencesStore } from './preferencesStore';
 
 // Snap types that have a visible guide line (and thus a remembered visibility).
@@ -118,9 +118,7 @@ function persistSnapSettings(snapEnabled: boolean, snapSettings: SnapSettings) {
 
     const updated = { ...project, snapSettings: data };
     setProjectSilent(updated);
-    updateProject(updated).catch((err) =>
-      console.error('Failed to persist snap settings:', err)
-    );
+    void persistProjectNow();
   }, 300);
 }
 
