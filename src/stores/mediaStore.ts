@@ -1,9 +1,11 @@
 import { create } from 'zustand';
+import type { Project } from '../types';
 import { importMediaFiles } from '../services/tauri';
 import { persistProjectNow } from '../services/projectPersistence';
 import { useProjectStore } from './projectStore';
 import { settleCropForProjectWrite } from './cropWriteGuard';
 import { withThumbnailPaths } from '../utils/projectMerge';
+import { updateProjectElsewhere } from '../services/projectElsewhere';
 
 /** One entry of the backend's `thumbnails-ready` event payload. */
 export interface ThumbnailUpdate {
@@ -121,19 +123,27 @@ export const useMediaStore = create<MediaState>((set, get) => ({
       // element edit) to have landed; merging into a copy captured before
       // the call would silently discard it.
       // Whole-project write: cancels an in-progress crop first.
-      const current = settleCropForProjectWrite();
-      if (!current || current.id !== projectId) return;
+      const withNewMedia = (project: Project): Project => {
+        const known = new Set(project.mediaPool.map((m) => m.id));
+        const added = newItems.filter((m) => !known.has(m.id));
+        return added.length === 0 ? project : { ...project, mediaPool: [...project.mediaPool, ...added] };
+      };
+
+      // The user left the project while it imported: the photos still
+      // belong to it, so add them there rather than dropping them.
+      if (useProjectStore.getState().project?.id !== projectId) {
+        await updateProjectElsewhere(projectId, withNewMedia);
+        return;
+      }
 
       // Merge new media into current project without a full reload so
       // UI state (zoom, aspect-ratio toggle, scroll position) is preserved.
-      const known = new Set(current.mediaPool.map((m) => m.id));
-      const merged = [...current.mediaPool, ...newItems.filter((m) => !known.has(m.id))];
-      if (merged.length === current.mediaPool.length) return;
+      const current = settleCropForProjectWrite();
+      if (!current || current.id !== projectId) return;
+      const merged = withNewMedia(current);
+      if (merged === current) return;
 
-      useProjectStore.getState().setProject(
-        { ...current, mediaPool: merged },
-        { source: 'media', actionType: 'add' }
-      );
+      useProjectStore.getState().setProject(merged, { source: 'media', actionType: 'add' });
     } catch (error) {
       console.error('Failed to import media:', error);
     }

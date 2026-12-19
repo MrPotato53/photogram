@@ -318,7 +318,14 @@ export function useCanvasKeyboard({
       // Live state, not this render's `elements`: during a held nudge the
       // store can be a step ahead of the last render.
       const element = lookupElement(selectedElementId);
-      if (!element || element.locked) return;
+      if (!element) return;
+      if (element.locked) {
+        // Swallow edit keys on a locked element so the webview doesn't treat
+        // them as navigation (Backspace = back) or scrolling (arrows).
+        const isEditKey = e.key === 'Backspace' || e.key === 'Delete' || e.key in NUDGE_KEYS;
+        if (isEditKey) e.preventDefault();
+        return;
+      }
 
       if (e.key === 'Backspace' || e.key === 'Delete') {
         e.preventDefault();

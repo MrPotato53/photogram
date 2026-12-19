@@ -182,6 +182,11 @@ export function persistProjectSnapshot(project: Project): Promise<boolean> {
   return drain(project.id);
 }
 
+/** The newest copy of a project still waiting to be written, if any. */
+export function pendingProjectSave(projectId: string): Project | undefined {
+  return unsaved.get(projectId);
+}
+
 /** Write everything pending (quit). Resolves true when all of it is on disk. */
 export async function flushAllPendingSaves(): Promise<boolean> {
   await flushPersistProject();

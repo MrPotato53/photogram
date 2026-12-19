@@ -4,6 +4,7 @@ import { useCropStore } from '../stores/cropStore';
 import { describeSaveError, useSaveStatusStore } from '../stores/saveStatusStore';
 import { flushAllPendingSaves } from './projectPersistence';
 import { cancelQuit, finishQuit } from './tauri';
+import { isTaskActive, useTaskStore } from '../stores/taskStore';
 
 /**
  * Quitting writes pending saves first (backend: commands/quit.rs).
@@ -21,10 +22,28 @@ function timeout(ms: number): Promise<false> {
 
 let isHandling = false;
 
+/**
+ * An export still running would be lost by quitting (its staged slides are
+ * discarded at the next launch). Ask first. Returns true to go on quitting.
+ */
+async function confirmQuitDuringExport(): Promise<boolean> {
+  const running = useTaskStore.getState().tasks.filter(isTaskActive);
+  if (running.length === 0) return true;
+  // Stop the backend's fallback timer while the user decides.
+  await cancelQuit();
+  const names = [...new Set(running.map((task) => `"${task.projectName}"`))].join(', ');
+  const quitAnyway = await ask(
+    `Exporting ${names} hasn't finished. Quitting now stops the export and saves none of its slides.`,
+    { title: 'Quit during export?', kind: 'warning', okLabel: 'Quit Anyway', cancelLabel: 'Keep Exporting' }
+  );
+  return quitAnyway;
+}
+
 async function handleQuitRequest(): Promise<void> {
   if (isHandling) return;
   isHandling = true;
   try {
+    if (!(await confirmQuitDuringExport())) return;
     // An unapplied crop is abandoned, as when leaving a project.
     useCropStore.getState().cancelCropMode();
     const saved = await Promise.race([flushAllPendingSaves(), timeout(QUIT_SAVE_TIMEOUT_MS)]);

@@ -1,9 +1,9 @@
 import type { Project } from '../types';
 import { useProjectStore } from '../stores/projectStore';
 import { mergeRelinkedMedia } from '../utils/relinkMerge';
-import { flushPersistProject, persistProjectSnapshot } from './projectPersistence';
-import { bulkRelinkMedia, getProject, relinkMedia, type BulkRelinkResponse } from './tauri';
-import { updateParkedProjects } from './projectSessions';
+import { flushPersistProject } from './projectPersistence';
+import { bulkRelinkMedia, relinkMedia, type BulkRelinkResponse } from './tauri';
+import { updateProjectElsewhere } from './projectElsewhere';
 
 /**
  * Relink missing media without losing edits made while the relink ran.
@@ -43,20 +43,8 @@ async function applyRelinkedElsewhere(
   ids: ReadonlySet<string>
 ): Promise<void> {
   if (ids.size === 0) return;
-  let parkedCopy: Project | null = null;
-  updateParkedProjects((project) => {
-    if (project.id !== projectId) return project;
-    parkedCopy = mergeRelinkedMedia(project, fromDisk, ids);
-    return parkedCopy;
-  });
   try {
-    if (parkedCopy) {
-      await persistProjectSnapshot(parkedCopy);
-      return;
-    }
-    const current = await getProject(projectId);
-    const merged = mergeRelinkedMedia(current, fromDisk, ids);
-    if (merged !== current) await persistProjectSnapshot(merged);
+    await updateProjectElsewhere(projectId, (project) => mergeRelinkedMedia(project, fromDisk, ids));
   } catch (error) {
     console.error('Failed to re-apply relink to a project in the background:', error);
   }
