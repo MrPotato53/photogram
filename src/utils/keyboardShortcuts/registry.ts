@@ -48,6 +48,7 @@ export type ShortcutActionId =
   | 'canvas.resetZoom'
   | 'canvas.enterCrop'
   | 'canvas.deleteSelected'
+  | 'canvas.toggleLock'
   | 'canvas.nudgeUp'
   | 'canvas.nudgeDown'
   | 'canvas.nudgeLeft'
@@ -101,6 +102,7 @@ const REGISTRY_RAW: ShortcutAction[] = [
   { id: 'canvas.resetZoom', category: 'Canvas', label: 'Reset zoom', defaultBinding: 'mod+0', customizable: false },
   { id: 'canvas.enterCrop', category: 'Canvas', label: 'Enter crop mode', defaultBinding: 'c', customizable: false },
   { id: 'canvas.deleteSelected', category: 'Canvas', label: 'Delete selected element', defaultBinding: 'backspace', customizable: false, alsoDefaults: ['delete'] },
+  { id: 'canvas.toggleLock', category: 'Canvas', label: 'Lock / unlock selected', defaultBinding: 'mod+shift+l', customizable: false },
   { id: 'canvas.nudgeUp', category: 'Canvas', label: 'Nudge up (Shift = 10px)', defaultBinding: 'arrowup', customizable: false },
   { id: 'canvas.nudgeDown', category: 'Canvas', label: 'Nudge down (Shift = 10px)', defaultBinding: 'arrowdown', customizable: false },
   { id: 'canvas.nudgeLeft', category: 'Canvas', label: 'Nudge left (Shift = 10px)', defaultBinding: 'arrowleft', customizable: false },

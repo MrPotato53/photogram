@@ -72,21 +72,6 @@ export function getCachedImage(url: string): HTMLImageElement | null {
 }
 
 /**
- * Check if a preload is currently in-flight for a URL.
- */
-export function isPreloading(url: string): boolean {
-  return pending.has(url);
-}
-
-/**
- * Drop all cached images. Called when switching to a DIFFERENT project so
- * one project's photos don't stay resident while editing another.
- */
-export function clearImageCache(): void {
-  cache.clear();
-}
-
-/**
  * Put an already-decoded image back in the cache. Used when a project held
  * in memory is reopened, so its photos paint from memory on the first frame.
  */

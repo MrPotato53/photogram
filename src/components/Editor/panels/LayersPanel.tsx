@@ -4,6 +4,7 @@ import clsx from 'clsx';
 import { useProjectStore } from '../../../stores/projectStore';
 import { useElementStore } from '../../../stores/elementStore';
 import type { Element } from '../../../types';
+import { LockIcon, UnlockIcon } from '../../common/icons';
 
 export function LayersPanel() {
   const project = useProjectStore((s) => s.project);
@@ -11,6 +12,7 @@ export function LayersPanel() {
   const focusElement = useElementStore((s) => s.focusElement);
   const reorderElements = useElementStore((s) => s.reorderElements);
   const reorderElementsLocal = useElementStore((s) => s.reorderElementsLocal);
+  const toggleLock = useElementStore((s) => s.toggleLock);
 
   // Global elements across all slides
   const elements = project?.elements || [];
@@ -213,26 +215,32 @@ export function LayersPanel() {
                 data-layer-id={element.id}
                 onClick={() => focusElement(element.id)}
                 className={clsx(
-                  'relative flex items-center gap-2 px-2 py-1.5 rounded transition-colors',
+                  'group relative flex items-center gap-2 px-2 py-1.5 rounded transition-colors',
                   isDragging && 'opacity-50',
                   selectedElementId === element.id
-                    ? 'bg-blue-500/20 text-blue-500'
+                    ? 'bg-theme-accent/20 text-theme-accent-text'
                     : 'hover:bg-theme-bg-tertiary text-theme-text-secondary'
                 )}
               >
                 {/* Drop indicator line */}
                 {isDropTarget && dropPosition === 'above' && (
-                  <div className="absolute -top-0.5 left-2 right-2 h-0.5 bg-blue-500 rounded-full" />
+                  <div className="absolute -top-0.5 left-2 right-2 h-0.5 bg-theme-accent rounded-full" />
                 )}
                 {isDropTarget && dropPosition === 'below' && (
-                  <div className="absolute -bottom-0.5 left-2 right-2 h-0.5 bg-blue-500 rounded-full" />
+                  <div className="absolute -bottom-0.5 left-2 right-2 h-0.5 bg-theme-accent rounded-full" />
                 )}
 
                 {/* Drag handle */}
                 <div
-                  onMouseDown={(e) => handleDragStart(e, element.id)}
-                  className="cursor-grab active:cursor-grabbing p-0.5 -ml-1 hover:bg-theme-bg-tertiary rounded"
-                  title="Drag to reorder"
+                  // Locked layers keep their place in the stack.
+                  onMouseDown={element.locked ? undefined : (e) => handleDragStart(e, element.id)}
+                  className={clsx(
+                    'p-0.5 -ml-1 rounded',
+                    element.locked
+                      ? 'cursor-not-allowed opacity-40'
+                      : 'cursor-grab active:cursor-grabbing hover:bg-theme-bg-tertiary'
+                  )}
+                  title={element.locked ? 'Locked' : 'Drag to reorder'}
                 >
                   <svg
                     className="w-4 h-4 text-theme-text-muted"
@@ -292,22 +300,25 @@ export function LayersPanel() {
                 {/* Layer name */}
                 <span className="text-sm flex-1 truncate">{getLayerName(element, index)}</span>
 
-                {/* Lock indicator */}
-                {element.locked && (
-                  <svg
-                    className="w-3.5 h-3.5 text-theme-text-muted flex-shrink-0"
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
-                    />
-                  </svg>
-                )}
+                {/* Lock toggle: always shown when locked, on row hover otherwise */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleLock(element.id);
+                  }}
+                  className={clsx(
+                    'p-0.5 rounded flex-shrink-0 transition-opacity hover:bg-theme-bg-tertiary focus:opacity-100',
+                    element.locked
+                      ? 'text-theme-text-secondary'
+                      : 'text-theme-text-muted opacity-0 group-hover:opacity-100'
+                  )}
+                  title={element.locked ? 'Unlock' : 'Lock'}
+                  aria-label={element.locked ? 'Unlock layer' : 'Lock layer'}
+                  aria-pressed={element.locked}
+                >
+                  {element.locked ? <LockIcon className="w-3.5 h-3.5" /> : <UnlockIcon className="w-3.5 h-3.5" />}
+                </button>
               </div>
             );
           })}

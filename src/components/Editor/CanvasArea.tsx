@@ -15,13 +15,16 @@ import { usePanelStore } from '../../stores/panelStore';
 import { usePreferencesStore } from '../../stores/preferencesStore';
 import { resolveCanvasResolution } from '../../constants/canvasResolutions';
 import type { RasterPolicy } from '../../utils/photoRaster';
-import { updateProject } from '../../services/tauri';
+import { persistProjectNow } from '../../services/projectPersistence';
 import { calculateSnapLines, findSnap, findTransformSnap, guidesEqual, type SnapLines } from '../../utils/snapping';
-import { getRotatedBounds } from '../../utils/coordinates';
+import { getRotatedBounds, type Bounds } from '../../utils/coordinates';
 import {
   cropForFrame,
   getCropWindow,
   getFullImageRect,
+  isCropCommitNoop,
+  toDisplayRotation,
+  type CropSessionCommit,
 } from '../../utils/photoFraming';
 import { buildPhotoPayload, emptyFramePayload } from '../../utils/photoTransfer';
 import { useGestureStore } from '../../stores/gestureStore';
@@ -30,9 +33,6 @@ import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from '../common/Co
 import { CanvasSlideBackgrounds, slideBackdropStyle } from './CanvasSlideBackgrounds';
 import { getSlideBackground } from '../../utils/slideBackground';
 import { canonicalNodeAttrs, frameFromNodeMatrix, type Matrix } from '../../utils/transformCommit';
-
-/** Smallest frame side a resize can leave, in design px. */
-const MIN_TRANSFORM_SIZE = 20;
 import {
   canResetCrop,
   centerOnSlide,
@@ -47,9 +47,6 @@ import {
 import { useColorPopoverStore } from '../../stores/colorPopoverStore';
 import { REGISTRY_BY_ID } from '../../utils/keyboardShortcuts/registry';
 import { formatKeystroke } from '../../utils/keyboardShortcuts/keystroke';
-
-/** Display form of a canvas shortcut's binding, for menu hints. */
-const shortcutHint = (id: string): string => formatKeystroke(REGISTRY_BY_ID[id]?.defaultBinding ?? '');
 import { CanvasSlideIndicators } from './CanvasSlideIndicators';
 import { CanvasZoomControls } from './CanvasZoomControls';
 import { CanvasCropToolbar } from './CanvasCropToolbar';
@@ -67,15 +64,20 @@ import { useAdaptiveRaster } from '../../hooks/canvas/useAdaptiveRaster';
 import { getDesignPointer } from '../../utils/canvasViewport';
 import { useCanvasAutoScroll } from '../../hooks/canvas/useCanvasAutoScroll';
 import { useSlideExport } from '../../hooks/canvas/useSlideExport';
+import { CANVAS_SIDE_MARGIN, MAX_SLIDES } from '../../constants/canvasLayout';
+import { nextZIndex } from '../../utils/zIndex';
+
+/** Smallest frame side a resize can leave, in design px. */
+const MIN_TRANSFORM_SIZE = 20;
+
+/** Display form of a canvas shortcut's binding, for menu hints. */
+const shortcutHint = (id: string): string => formatKeystroke(REGISTRY_BY_ID[id]?.defaultBinding ?? '');
 
 interface CanvasAreaProps {
   aspectRatio: AspectRatio;
-  onRenderSlideForExport?: (fn: (slideIndex: number, pixelRatio: number, format: 'png' | 'jpeg', quality: number) => string | null) => void;
   onRenderSlideThumbnail?: (fn: (slideIndex: number) => string | null) => void;
   onRenderSlideForPreview?: (fn: (slideIndex: number, targetWidth: number) => string | null) => void;
 }
-
-const MAX_SLIDES = 20;
 
 // Scroll layout (see render): the scroll content is sized by layout alone
 // (canvas + margins, never smaller than the viewport) and clips its
@@ -88,8 +90,8 @@ const MAX_SLIDES = 20;
 // anything less than ~24 here would clip them at default zoom).
 const SLIDE_INDICATOR_GUTTER = 30;
 
-// Horizontal margin either side of the slides (stageContainer padding).
-const CANVAS_SIDE_MARGIN = 24;
+// Horizontal margin either side of the slides (stageContainer padding):
+// CANVAS_SIDE_MARGIN, from constants/canvasLayout.
 
 // Add-slide buttons (w-8) sit this far right of the last slide. Extra room
 // reserved right of the slides' side margin so the buttons get that same
@@ -98,7 +100,7 @@ const ADD_SLIDE_BUTTONS_GAP = 8;
 const ADD_SLIDE_BUTTON_SIZE = 32;
 const ADD_SLIDE_BUTTONS_RESERVE = ADD_SLIDE_BUTTONS_GAP + ADD_SLIDE_BUTTON_SIZE;
 
-export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideThumbnail, onRenderSlideForPreview }: CanvasAreaProps) {
+export function CanvasArea({ aspectRatio, onRenderSlideThumbnail, onRenderSlideForPreview }: CanvasAreaProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const scrollContentRef = useRef<HTMLDivElement>(null);
@@ -128,6 +130,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   const focusRequestId = useElementStore((s) => s.focusRequestId);
   const updateElement = useElementStore((s) => s.updateElement);
   const updateElementLocal = useElementStore((s) => s.updateElementLocal);
+  const toggleLock = useElementStore((s) => s.toggleLock);
   const removeElement = useElementStore((s) => s.removeElement);
   const sendToFront = useElementStore((s) => s.sendToFront);
   const sendToBack = useElementStore((s) => s.sendToBack);
@@ -158,8 +161,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   const templates = useTemplatesStore((s) => s.templates);
   const saveSlideAsTemplate = useTemplatesStore((s) => s.saveSlideAsTemplate);
 
-  const pushState = useHistoryStore((s) => s.pushState);
-  const setProjectSilent = useProjectStore((s) => s.setProjectSilent);
+  const setProject = useProjectStore((s) => s.setProject);
 
   // Template picker open state lives in panelStore; the modal itself is
   // rendered by SlidesPanel. Only the setter is needed here for the
@@ -193,14 +195,8 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
     return map;
   }, [elements]);
 
-  // Pre-computed max zIndex for new element creation
-  const maxZIndex = useMemo(() => {
-    let max = 0;
-    for (const el of elements) {
-      if (el.zIndex > max) max = el.zIndex;
-    }
-    return max;
-  }, [elements]);
+  // Pre-computed zIndex for new element creation (above everything).
+  const newElementZIndex = useMemo(() => nextZIndex(elements), [elements]);
 
   // Sorted elements for rendering (memoized to avoid re-sorting every render)
   const sortedElements = useMemo(
@@ -292,16 +288,6 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
     zoomLevel,
   });
 
-  // Track original element state when entering crop mode (for cancellation)
-  const cropOriginalStateRef = useRef<{
-    x: number;
-    y: number;
-    cropX: number;
-    cropY: number;
-    cropWidth: number;
-    cropHeight: number;
-  } | null>(null);
-
   // Reset key for crop overlay - increment to trigger reset to full bounds
   const [cropResetKey, setCropResetKey] = useState(0);
 
@@ -329,9 +315,9 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
       const el = backdropRef.current;
       if (el) {
         if (show) {
-          el.classList.add('ring-2', 'ring-blue-400', 'ring-opacity-50');
+          el.classList.add('ring-2', 'ring-theme-accent/50');
         } else if (!isFileDragOver) {
-          el.classList.remove('ring-2', 'ring-blue-400', 'ring-opacity-50');
+          el.classList.remove('ring-2', 'ring-theme-accent/50');
         }
       }
       const stage = stageRef.current;
@@ -355,12 +341,12 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   });
 
   // Media drop hook (fill preview state for F-key fill mode)
-  const [fillPreview, setFillPreviewState] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
+  const [fillPreview, setFillPreviewState] = useState<Bounds | null>(null);
   // Replace preview state (R-key replace mode — highlights the target element)
-  const [replacePreview, setReplacePreviewState] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
+  const [replacePreview, setReplacePreviewState] = useState<Bounds | null>(null);
   // Swap preview: the other photo whose image will trade places with the
   // dragged one (S held during a canvas element drag).
-  const [swapPreview, setSwapPreviewState] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
+  const [swapPreview, setSwapPreviewState] = useState<Bounds | null>(null);
   const { fillPreviewListenerRef, replacePreviewListenerRef } = useCanvasMediaDrop({
     stageContainerRef,
     numSlides,
@@ -386,13 +372,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   }, [replacePreviewListenerRef]);
 
   // Export hook - expose rendering functions to parent
-  const { renderSlideForExport, renderSlideThumbnail, renderSlideForPreview } = useSlideExport({ stageRef, project, scale });
-
-  useEffect(() => {
-    if (onRenderSlideForExport) {
-      onRenderSlideForExport(renderSlideForExport);
-    }
-  }, [onRenderSlideForExport, renderSlideForExport]);
+  const { renderSlideThumbnail, renderSlideForPreview } = useSlideExport({ stageRef, project, scale });
 
   useEffect(() => {
     if (onRenderSlideThumbnail) {
@@ -503,7 +483,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
     window.addEventListener('keyup', onKeyUp);
 
     return () => {
-      container.removeEventListener('mousedown', onMouseDown, { capture: true } as any);
+      container.removeEventListener('mousedown', onMouseDown, true);
       container.removeEventListener('auxclick', onAuxClick);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
@@ -571,8 +551,6 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   // renders from project data — so a save is never lost when this canvas
   // unmounts (the user leaving the project).
 
-  // Image loading is handled by useCanvasImages hook
-
   // Update transformer when selection changes
   useEffect(() => {
     if (!transformerRef.current || !stageRef.current) return;
@@ -580,7 +558,10 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
     const stage = stageRef.current;
     const transformer = transformerRef.current;
 
-    if (selectedElementId && !cropModeElementId) {
+    // Locked elements keep their (non-interactive) selection outline from
+    // the renderer but get no resize/rotate handles.
+    const isSelectedLocked = !!elements.find((el) => el.id === selectedElementId)?.locked;
+    if (selectedElementId && !cropModeElementId && !isSelectedLocked) {
       const selectedNode = stage.findOne(`#${selectedElementId}`);
       if (selectedNode) {
         transformer.nodes([selectedNode]);
@@ -666,24 +647,41 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   // Keyboard nudges go through the same visibility clamp as drags —
   // without it, arrow keys can push an element fully off-canvas where
   // only Tab-cycling or the layers panel can recover it.
+  const clampPositionUpdates = useCallback(
+    (elementId: string, updates: Partial<Element>): Partial<Element> => {
+      if (updates.x === undefined && updates.y === undefined) return updates;
+      const el = elementMap.get(elementId);
+      if (!el) return updates;
+      const clamped = clampToVisibleBounds(
+        updates.x ?? el.x,
+        updates.y ?? el.y,
+        el.width,
+        el.height,
+        el.rotation
+      );
+      return { ...updates, x: clamped.x, y: clamped.y };
+    },
+    [elementMap, clampToVisibleBounds]
+  );
   const updateElementClamped = useCallback(
     (elementId: string, updates: Partial<Element>) => {
-      if (updates.x !== undefined || updates.y !== undefined) {
-        const el = elementMap.get(elementId);
-        if (el) {
-          const clamped = clampToVisibleBounds(
-            updates.x ?? el.x,
-            updates.y ?? el.y,
-            el.width,
-            el.height,
-            el.rotation
-          );
-          updates = { ...updates, x: clamped.x, y: clamped.y };
-        }
-      }
-      updateElement(elementId, updates);
+      updateElement(elementId, clampPositionUpdates(elementId, updates));
     },
-    [elementMap, clampToVisibleBounds, updateElement]
+    [clampPositionUpdates, updateElement]
+  );
+  // Live (no-history) half of a coalesced nudge burst; the keyboard hook
+  // commits the final position through updateElementClamped.
+  const updateElementLocalClamped = useCallback(
+    (elementId: string, updates: Partial<Element>) => {
+      updateElementLocal(elementId, clampPositionUpdates(elementId, updates));
+    },
+    [clampPositionUpdates, updateElementLocal]
+  );
+  // Store state, not this render's: nudges read their start position and
+  // the clamped landing spot of each local step through this.
+  const getLiveElement = useCallback(
+    (elementId: string) => useProjectStore.getState().project?.elements.find((el) => el.id === elementId),
+    []
   );
 
   // Keyboard handling hook
@@ -694,27 +692,20 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
     onSelectElement: selectElement,
     onFocusElement: focusElement,
     onUpdateElement: updateElementClamped,
+    onUpdateElementLocal: updateElementLocalClamped,
+    getElement: getLiveElement,
+    onToggleLock: toggleLock,
     onRemoveElement: removeElement,
     onEnterCropMode: enterCropMode,
     onExitCropMode: exitCropMode,
     onZoomIn: zoomIn,
     onZoomOut: zoomOut,
     onResetZoom: resetZoom,
+    // Escape mid-crop: the same discard-and-exit as the Cancel path (the
+    // keyboard hook's onExitCropMode afterwards is then a no-op).
     onRestoreCropState: () => {
-      if (cropModeElementId && cropOriginalStateRef.current) {
-        const original = cropOriginalStateRef.current;
-        // Local-only — discard in-crop edits without polluting global history.
-        updateElementLocal(cropModeElementId, {
-          x: original.x,
-          y: original.y,
-          cropX: original.cropX,
-          cropY: original.cropY,
-          cropWidth: original.cropWidth,
-          cropHeight: original.cropHeight,
-        });
-        cropOriginalStateRef.current = null;
-        setCropPanModifierPressed(false);
-      }
+      useCropStore.getState().cancelCropMode();
+      setCropPanModifierPressed(false);
     },
     onCopy: copySelectedElement,
     onPaste: async () => {
@@ -751,7 +742,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
         const stageLocalY = clampedViewportY - stageTopInViewport;
 
         // Convert to design coordinates
-        const designX = (stageLocalX - 24) / (scale * zoomLevel);
+        const designX = (stageLocalX - CANVAS_SIDE_MARGIN) / (scale * zoomLevel);
         const designY = stageLocalY / (scale * zoomLevel);
 
         // Determine which slide this position is in
@@ -779,11 +770,6 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
     onNextSlide: () => setCurrentSlide(Math.min(numSlides - 1, currentSlideIndex + 1)),
   });
 
-  // Removed: This effect was conflicting with the restore ratio effect below.
-  // The ratio is now reset to null only in the else branch of the restore effect.
-
-  // Zoom logic is handled by useCanvasZoom hook
-
   // Scroll to bring the current slide into view ONLY when the slide
   // selection changes. Previously this effect also depended on zoomLevel /
   // canvasSize.width, so every zoom click would "re-anchor" the viewport
@@ -795,12 +781,12 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
 
     const container = scrollContainerRef.current;
     const slideScreenWidth = canvasSize.width * zoomLevel;
-    const totalContentWidth = numSlides * slideScreenWidth + 48; // 48 = left + right padding
-    const viewPadding = 24;
+    const totalContentWidth = numSlides * slideScreenWidth + 2 * CANVAS_SIDE_MARGIN;
+    const viewPadding = CANVAS_SIDE_MARGIN;
 
     if (totalContentWidth <= container.clientWidth) return;
 
-    const slideLeftInContent = 24 + currentSlideIndex * slideScreenWidth;
+    const slideLeftInContent = CANVAS_SIDE_MARGIN + currentSlideIndex * slideScreenWidth;
     const slideRightInContent = slideLeftInContent + slideScreenWidth;
     const visibleLeft = container.scrollLeft;
     const visibleRight = container.scrollLeft + container.clientWidth;
@@ -824,8 +810,6 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
     // Intentionally NOT depending on zoomLevel or canvasSize.width — see comment above.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentSlideIndex, numSlides]);
-
-  // File drop and media drop are handled by hooks (useCanvasFileDrop, useCanvasMediaDrop)
 
   // Handle stage click - deselect if clicking empty space
   const handleStageClick = useCallback((e: Konva.KonvaEventObject<MouseEvent>) => {
@@ -857,15 +841,13 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
     }
   }, [selectElement, elementMap, designSize.width, numSlides, setCurrentSlide]);
 
-  // Auto-scroll logic is handled by useCanvasAutoScroll hook
-
-  // Handle drag with snapping - THROTTLED to reduce CPU usage
+  // Element drag with snapping and fill/replace/swap previews.
   // Fill preview for element drag (updated during handleDragMove)
-  const elementFillPreviewRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
+  const elementFillPreviewRef = useRef<Bounds | null>(null);
   // Replace preview for element drag (updated during handleDragMove)
-  const elementReplacePreviewRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
+  const elementReplacePreviewRef = useRef<Bounds | null>(null);
   // Swap preview for element drag (updated during handleDragMove)
-  const elementSwapPreviewRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
+  const elementSwapPreviewRef = useRef<Bounds | null>(null);
 
   const handleDragMove = useCallback(
     (elementId: string, e: Konva.KonvaEventObject<DragEvent>) => {
@@ -1152,15 +1134,14 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
 
             // Neither asset is orphaned — both are still referenced, just by
             // the other element — so unlike replace there is nothing to
-            // register for cleanup.
-            setProjectSilent(updatedProject);
+            // register for cleanup. One history entry for the whole swap.
+            setProject(updatedProject, { source: 'element', actionType: 'update', elementId: element.id });
             // Return the dragged node to where it started: a swap moves
             // images, never frames.
             node.x(element.x);
             node.y(element.y);
             selectElement(element.id);
-            pushState(updatedProject, { source: 'element', actionType: 'update', elementId: element.id });
-            updateProject(updatedProject).catch(err => console.error('Failed to persist swap:', err));
+            void persistProjectNow();
 
             setActiveGuides([]);
             return;
@@ -1202,19 +1183,17 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
 
             const updatedProject = { ...project, elements: updatedElements };
 
-            // Synchronous local update for immediate UI
-            setProjectSilent(updatedProject);
+            // Synchronous local update for immediate UI, as a single
+            // history entry.
+            setProject(updatedProject, { source: 'element', actionType: 'update', elementId: target.elementId });
 
             // The dragged element no longer exists — select the target
             // that received its media so the selection border lands on
             // the result instead of lingering on the destroyed node.
             selectElement(target.elementId);
 
-            // Single history entry
-            pushState(updatedProject, { source: 'element', actionType: 'update', elementId: target.elementId });
-
             // Persist to backend
-            updateProject(updatedProject).catch(err => console.error('Failed to persist replace:', err));
+            void persistProjectNow();
 
             // The target's old embedded asset is no longer referenced by
             // the live project — register it for cleanup when it falls off
@@ -1311,7 +1290,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
         setCurrentSlide(slideIndex);
       }
     },
-    [elementMap, updateElement, updateElementLocal, setProjectSilent, pushState, setActiveGuides, clampToVisibleBounds, designSize.width, designSize.height, numSlides, setCurrentSlide, stopAutoScroll, snapEnabled, snapSettings, totalDesignWidth, elements, fillKeyRef, replaceKeyRef, swapKeyRef, getFillBoundsExcluding, getReplacementTarget, getSwapTarget, setFillPreviewState, setReplacePreviewState, setSwapPreviewState, project, selectElement, updateProject]
+    [elementMap, updateElement, updateElementLocal, setProject, setActiveGuides, clampToVisibleBounds, designSize.width, designSize.height, numSlides, setCurrentSlide, stopAutoScroll, snapEnabled, snapSettings, totalDesignWidth, elements, fillKeyRef, replaceKeyRef, swapKeyRef, getFillBoundsExcluding, getReplacementTarget, getSwapTarget, setFillPreviewState, setReplacePreviewState, setSwapPreviewState, project, selectElement]
   );
 
   // Handle transform end
@@ -1390,6 +1369,17 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
 
     // Skip snapping for rotation (rotater anchor) or if no anchor
     if (!anchorName || anchorName === 'rotater') return;
+
+    // Resize snapping reasons in the element's unrotated box; for a tilted
+    // frame that box is invisible and writing x/y back in parent axes moves
+    // the frame. Until a rotation-aware version exists, don't snap tilted
+    // frames. Read the STORE rotation: mid-resize Konva decomposes a flipX
+    // node into rotation 180 / scaleY -1, which would wrongly skip flips.
+    const selected = elementsRef.current.find((el) => el.id === selectedElementId);
+    if (selected && ((selected.rotation % 360) + 360) % 360 !== 0) {
+      setActiveGuides([]);
+      return;
+    }
 
     const scaleX = node.scaleX();
     const scaleY = node.scaleY();
@@ -1575,25 +1565,27 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   const handleSendToFront = () => {
     if (!contextMenu.elementId) return;
     sendToFront(contextMenu.elementId);
-    setContextMenu({ ...contextMenu, isOpen: false });
+    closeContextMenu();
   };
 
   const handleSendToBack = () => {
     if (!contextMenu.elementId) return;
     sendToBack(contextMenu.elementId);
-    setContextMenu({ ...contextMenu, isOpen: false });
+    closeContextMenu();
   };
 
   const handleCropFromMenu = () => {
-    if (!contextMenu.elementId) return;
+    if (!contextMenu.elementId || contextMenuElement?.locked) return;
     enterCropMode(contextMenu.elementId);
-    setContextMenu({ ...contextMenu, isOpen: false });
+    closeContextMenu();
   };
+
+  const handleToggleLockFromMenu = runOnMenuElement(toggleLock);
 
   const handleDeleteFromMenu = () => {
     if (!contextMenu.elementId) return;
     removeElement(contextMenu.elementId);
-    setContextMenu({ ...contextMenu, isOpen: false });
+    closeContextMenu();
   };
 
   const handleCreateFrame = async () => {
@@ -1612,12 +1604,12 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
       rotation: element.rotation,
       scale: 1,
       locked: false,
-      zIndex: maxZIndex + 1,
+      zIndex: newElementZIndex,
     };
 
     await addElement(newFrame);
     selectElement(newFrame.id);
-    setContextMenu({ ...contextMenu, isOpen: false });
+    closeContextMenu();
   };
 
   const handleAddFrame = async () => {
@@ -1638,12 +1630,12 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
       rotation: 0,
       scale: 1,
       locked: false,
-      zIndex: maxZIndex + 1,
+      zIndex: newElementZIndex,
     };
 
     await addElement(newFrame);
     selectElement(newFrame.id);
-    setContextMenu({ ...contextMenu, isOpen: false });
+    closeContextMenu();
   };
 
   const handleSaveSlideAsTemplate = () => {
@@ -1658,7 +1650,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
       designSize.width,
       getSlideBackground(slides[slideIndex])
     );
-    setContextMenu({ ...contextMenu, isOpen: false });
+    closeContextMenu();
   };
 
   const handleDeleteSlide = () => {
@@ -1666,7 +1658,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
     if (slides.length > 1) {
       removeSlide(slideIndex);
     }
-    setContextMenu({ ...contextMenu, isOpen: false });
+    closeContextMenu();
   };
 
   const handleCopyElement = () => {
@@ -1674,7 +1666,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
     const element = elementMap.get(contextMenu.elementId!);
     if (!element) return;
     useClipboardStore.getState().copyElements([element]);
-    setContextMenu({ ...contextMenu, isOpen: false });
+    closeContextMenu();
   };
 
   const handlePasteAtCursor = async () => {
@@ -1687,7 +1679,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
       centerY: contextMenu.designPosition.y,
     });
 
-    setContextMenu({ ...contextMenu, isOpen: false });
+    closeContextMenu();
   };
 
   const duplicateSlide = useSlideStore((s) => s.duplicateSlide);
@@ -1696,7 +1688,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   const handleDuplicateSlide = () => {
     const slideIndex = contextMenu.slideIndex ?? currentSlideIndex;
     duplicateSlide(slideIndex);
-    setContextMenu({ ...contextMenu, isOpen: false });
+    closeContextMenu();
   };
 
   // External focus request (e.g. layers panel double-click / drag start).
@@ -1724,7 +1716,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
       const containerRect = container.getBoundingClientRect();
       const stageLeftInScrollContent = (stageRect.left - containerRect.left) + container.scrollLeft;
       const stageTopInScrollContent = (stageRect.top - containerRect.top) + container.scrollTop;
-      const elementCenterX = stageLeftInScrollContent + element.x * scale * zoomLevel + (element.width / 2) * scale * zoomLevel + 24;
+      const elementCenterX = stageLeftInScrollContent + element.x * scale * zoomLevel + (element.width / 2) * scale * zoomLevel + CANVAS_SIDE_MARGIN;
       const elementCenterY = stageTopInScrollContent + (element.y + element.height / 2) * scale * zoomLevel;
       container.scrollTo({
         left: Math.max(0, elementCenterX - container.clientWidth / 2),
@@ -1742,41 +1734,29 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   };
 
   // Crop handlers
-  const handleCropConfirm = (crop: {
-    cropX: number;
-    cropY: number;
-    cropWidth: number;
-    cropHeight: number;
-    newWidth: number;
-    newHeight: number;
-  }) => {
+  const handleCropConfirm = (commit: CropSessionCommit) => {
     if (cropModeElementId) {
+      // `commit` already holds the frame where the box was drawn (in the
+      // element's rotated axes) and the stored, source-space crop window and
+      // straighten angle — see commitCropSession. Don't await: let the update happen in the
+      // background to avoid racing the unmount that exitCropMode triggers.
       const element = elementMap.get(cropModeElementId);
-      if (!element) return;
-
-      // The new crop values are normalized against the FULL image, so the
-      // frame's new position is that rect's origin plus the window offset.
-      const full = getFullImageRect(element);
-      const newX = full.x + crop.cropX * full.width;
-      const newY = full.y + crop.cropY * full.height;
-
-      // Don't await - let the update happen in background to avoid race conditions
-      // with component unmounting when exitCropMode is called
-      updateElement(cropModeElementId, {
-        cropX: crop.cropX,
-        cropY: crop.cropY,
-        cropWidth: crop.cropWidth,
-        cropHeight: crop.cropHeight,
-        x: newX,
-        y: newY,
-        width: crop.newWidth,
-        height: crop.newHeight,
-        lastCropRatio: cropAspectRatio,
-        contentRotation: cropContentRotation,
-      });
+      const original = useCropStore.getState().cropOriginal;
+      // Apply with nothing changed must not cost an undo step or a disk
+      // write. Compare against the PRE-crop state: the live element may hold
+      // local session edits that still need committing.
+      const unchanged =
+        !!element &&
+        !!original &&
+        (element.lastCropRatio ?? null) === cropAspectRatio &&
+        isCropCommitNoop({ ...element, ...original }, commit);
+      if (!unchanged) {
+        updateElement(cropModeElementId, {
+          ...commit,
+          lastCropRatio: cropAspectRatio,
+        });
+      }
     }
-    // Clear original state ref since crop was confirmed (not cancelled)
-    cropOriginalStateRef.current = null;
     setCropPanModifierPressed(false);
     exitCropMode();
   };
@@ -1784,23 +1764,6 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   const croppingElement = cropModeElementId
     ? elementMap.get(cropModeElementId) ?? null
     : null;
-
-  // Capture original element state when entering crop mode
-  useEffect(() => {
-    if (cropModeElementId && croppingElement && !cropOriginalStateRef.current) {
-      cropOriginalStateRef.current = {
-        x: croppingElement.x,
-        y: croppingElement.y,
-        cropX: croppingElement.cropX ?? 0,
-        cropY: croppingElement.cropY ?? 0,
-        cropWidth: croppingElement.cropWidth ?? 1,
-        cropHeight: croppingElement.cropHeight ?? 1,
-      };
-    } else if (!cropModeElementId) {
-      // Only clear ref when actually exiting crop mode (not during transient state updates)
-      cropOriginalStateRef.current = null;
-    }
-  }, [cropModeElementId, croppingElement]);
 
   // Set initial crop ratio when entering crop mode (from element's saved ratio)
   // Also reset to null when exiting crop mode.
@@ -1816,17 +1779,14 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
       // Entering crop mode for a new element
       const element = elementMap.get(cropModeElementId);
 
-      // Check if lastCropRatio exists on the element (could be null for Free, or a number)
-      if ('lastCropRatio' in (element || {})) {
-        setCropAspectRatio(element!.lastCropRatio ?? null);
-        setShowCustomRatio(false);
-      } else {
-        // Default to free if no saved ratio
-        setCropAspectRatio(null);
-        setShowCustomRatio(false);
-      }
-      // Seed the Straighten slider from the element's saved content rotation
-      setCropContentRotation(element?.contentRotation ?? 0);
+      // Restore the element's saved ratio (null = Free, also the default).
+      setCropAspectRatio(element?.lastCropRatio ?? null);
+      setShowCustomRatio(false);
+      // Seed the Straighten slider from the element's saved content rotation,
+      // as the user sees it (a single flip mirrors the tilt).
+      setCropContentRotation(
+        toDisplayRotation(element?.contentRotation ?? 0, element?.flipX, element?.flipY)
+      );
     } else if (!cropModeElementId && prevCropModeElementIdRef.current) {
       // Exiting crop mode - reset ratio
       setCropAspectRatio(null);
@@ -1837,25 +1797,11 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
   }, [cropModeElementId, elements]);
 
   const handleCropCancel = () => {
-    // Restore original element state (position and crop values) as a LOCAL
-    // update — no history push, no backend call. Since option+pan edits made
-    // during crop mode were also local, the backend is still at the original
-    // state and the global undo stack reflects whatever it held before crop
-    // mode was entered.
-    if (cropModeElementId && cropOriginalStateRef.current) {
-      const original = cropOriginalStateRef.current;
-      updateElementLocal(cropModeElementId, {
-        x: original.x,
-        y: original.y,
-        cropX: original.cropX,
-        cropY: original.cropY,
-        cropWidth: original.cropWidth,
-        cropHeight: original.cropHeight,
-      });
-    }
-    cropOriginalStateRef.current = null;
+    // Restore the pre-crop position and crop as a LOCAL update (no history,
+    // no backend write — the session never wrote either) and exit. The
+    // snapshot lives in cropStore so every way out of crop mode shares it.
+    useCropStore.getState().cancelCropMode();
     setCropPanModifierPressed(false);
-    exitCropMode();
   };
 
   const handleCropElementDrag = useCallback((x: number, y: number) => {
@@ -1871,12 +1817,8 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
     }
   }, [cropModeElementId, updateElementLocal]);
 
-  const croppingFullBounds = croppingElement
-    ? {
-        width: croppingElement.width / (croppingElement.cropWidth ?? 1),
-        height: croppingElement.height / (croppingElement.cropHeight ?? 1),
-      }
-    : null;
+  // Uncropped image size at the current frame scale (x/y unused here).
+  const croppingFullBounds = croppingElement ? getFullImageRect(croppingElement) : null;
 
   // Element the context menu is open on (photo-only items are gated on it)
   const contextMenuElement = contextMenu.elementId
@@ -1960,10 +1902,10 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
           {/* Canvas backdrop (slide backgrounds outside the stage window) */}
           <div
             ref={backdropRef}
-            className={`absolute shadow-lg ${isFileDragOver ? 'ring-2 ring-blue-400 ring-opacity-50' : ''}`}
+            className={`absolute shadow-lg ${isFileDragOver ? 'ring-2 ring-theme-accent/50' : ''}`}
             style={{
               ...slideBackdropStyle(slides),
-              left: 24,
+              left: CANVAS_SIDE_MARGIN,
               top: 0,
               width: totalCanvasWidth * zoomLevel,
               height: canvasSize.height * zoomLevel,
@@ -2162,7 +2104,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
               {/* Add empty slide button */}
               <button
                 onClick={handleAddSlide}
-                className="flex items-center justify-center w-8 h-8 bg-gray-700 hover:bg-gray-600 text-white rounded-full shadow-md transition-colors"
+                className="flex items-center justify-center w-8 h-8 bg-theme-bg-tertiary hover:bg-theme-hover text-theme-text rounded-full shadow-md transition-colors"
                 title="Add empty slide"
               >
                 <svg
@@ -2182,7 +2124,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
               {/* Add slide with template button */}
               <button
                 onClick={() => setIsTemplatePickerOpen(true)}
-                className="flex items-center justify-center w-8 h-8 bg-gray-700 hover:bg-gray-600 text-white rounded-full shadow-md transition-colors"
+                className="flex items-center justify-center w-8 h-8 bg-theme-bg-tertiary hover:bg-theme-hover text-theme-text rounded-full shadow-md transition-colors"
                 title="Add slide with template"
               >
                 <svg
@@ -2264,7 +2206,7 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
       {/* Context menu - shows different items for elements vs empty canvas */}
       <ContextMenu
         isOpen={contextMenu.isOpen}
-        onClose={() => setContextMenu({ ...contextMenu, isOpen: false })}
+        onClose={closeContextMenu}
         position={contextMenu.position}
       >
         {contextMenu.elementId ? (
@@ -2284,57 +2226,69 @@ export function CanvasArea({ aspectRatio, onRenderSlideForExport, onRenderSlideT
               Duplicate as Empty Frame
             </ContextMenuItem>
             <ContextMenuSeparator />
-            {contextMenuElement?.type === 'photo' && (
-              <ContextMenuItem onClick={handleCropFromMenu} shortcut={shortcutHint('canvas.enterCrop')}>
-                Crop
+            {contextMenuElement?.locked ? (
+              // Locked: only non-editing commands, plus the way out.
+              <ContextMenuItem onClick={handleToggleLockFromMenu} shortcut={shortcutHint('canvas.toggleLock')}>
+                Unlock
               </ContextMenuItem>
+            ) : (
+              <>
+                {contextMenuElement?.type === 'photo' && (
+                  <ContextMenuItem onClick={handleCropFromMenu} shortcut={shortcutHint('canvas.enterCrop')}>
+                    Crop
+                  </ContextMenuItem>
+                )}
+                {contextMenuElement && canResetCrop(contextMenuElement) && (
+                  <ContextMenuItem onClick={handleResetCrop}>
+                    Reset Crop
+                  </ContextMenuItem>
+                )}
+                {contextMenuElement?.type === 'photo' && isAspectDistorted(contextMenuElement) && (
+                  <ContextMenuItem onClick={handleResetAspectRatio}>
+                    Reset Aspect Ratio
+                  </ContextMenuItem>
+                )}
+                <ContextMenuItem onClick={handleFlipHorizontal}>
+                  Flip Horizontal
+                </ContextMenuItem>
+                <ContextMenuItem onClick={handleFlipVertical}>
+                  Flip Vertical
+                </ContextMenuItem>
+                {contextMenuElement && canHaveBorder(contextMenuElement) && (
+                  <ContextMenuItem onClick={handleBorderFromMenu}>
+                    {contextMenuElement.border ? 'Edit Border…' : 'Add Border…'}
+                  </ContextMenuItem>
+                )}
+                {contextMenuElement?.border && (
+                  <ContextMenuItem onClick={handleRemoveBorder}>
+                    Remove Border
+                  </ContextMenuItem>
+                )}
+                <ContextMenuItem onClick={handleCenterOnSlide}>
+                  Center on Slide
+                </ContextMenuItem>
+                <ContextMenuSeparator />
+                <ContextMenuItem onClick={handleSendToFront} shortcut={shortcutHint('canvas.bringToFront')}>
+                  Bring to Front
+                </ContextMenuItem>
+                <ContextMenuItem onClick={handleBringForward} shortcut={shortcutHint('canvas.bringForward')}>
+                  Bring Forward
+                </ContextMenuItem>
+                <ContextMenuItem onClick={handleSendBackward} shortcut={shortcutHint('canvas.sendBackward')}>
+                  Send Backward
+                </ContextMenuItem>
+                <ContextMenuItem onClick={handleSendToBack} shortcut={shortcutHint('canvas.sendToBack')}>
+                  Send to Back
+                </ContextMenuItem>
+                <ContextMenuSeparator />
+                <ContextMenuItem onClick={handleToggleLockFromMenu} shortcut={shortcutHint('canvas.toggleLock')}>
+                  Lock
+                </ContextMenuItem>
+                <ContextMenuItem onClick={handleDeleteFromMenu} shortcut={shortcutHint('canvas.deleteSelected')} danger>
+                  Delete
+                </ContextMenuItem>
+              </>
             )}
-            {contextMenuElement && canResetCrop(contextMenuElement) && (
-              <ContextMenuItem onClick={handleResetCrop}>
-                Reset Crop
-              </ContextMenuItem>
-            )}
-            {contextMenuElement?.type === 'photo' && isAspectDistorted(contextMenuElement) && (
-              <ContextMenuItem onClick={handleResetAspectRatio}>
-                Reset Aspect Ratio
-              </ContextMenuItem>
-            )}
-            <ContextMenuItem onClick={handleFlipHorizontal}>
-              Flip Horizontal
-            </ContextMenuItem>
-            <ContextMenuItem onClick={handleFlipVertical}>
-              Flip Vertical
-            </ContextMenuItem>
-            {contextMenuElement && canHaveBorder(contextMenuElement) && (
-              <ContextMenuItem onClick={handleBorderFromMenu}>
-                {contextMenuElement.border ? 'Edit Border…' : 'Add Border…'}
-              </ContextMenuItem>
-            )}
-            {contextMenuElement?.border && (
-              <ContextMenuItem onClick={handleRemoveBorder}>
-                Remove Border
-              </ContextMenuItem>
-            )}
-            <ContextMenuItem onClick={handleCenterOnSlide}>
-              Center on Slide
-            </ContextMenuItem>
-            <ContextMenuSeparator />
-            <ContextMenuItem onClick={handleSendToFront} shortcut={shortcutHint('canvas.bringToFront')}>
-              Bring to Front
-            </ContextMenuItem>
-            <ContextMenuItem onClick={handleBringForward} shortcut={shortcutHint('canvas.bringForward')}>
-              Bring Forward
-            </ContextMenuItem>
-            <ContextMenuItem onClick={handleSendBackward} shortcut={shortcutHint('canvas.sendBackward')}>
-              Send Backward
-            </ContextMenuItem>
-            <ContextMenuItem onClick={handleSendToBack} shortcut={shortcutHint('canvas.sendToBack')}>
-              Send to Back
-            </ContextMenuItem>
-            <ContextMenuSeparator />
-            <ContextMenuItem onClick={handleDeleteFromMenu} shortcut={shortcutHint('canvas.deleteSelected')} danger>
-              Delete
-            </ContextMenuItem>
           </>
         ) : (
           <>

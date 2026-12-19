@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { Group, Rect } from 'react-konva';
 import type Konva from 'konva';
 import type { Element } from '../../types';
@@ -8,12 +8,24 @@ import { useCropRect } from '../../hooks/crop/useCropRect';
 import { useCropSnapping } from '../../hooks/crop/useCropSnapping';
 import { useCropEdgeHandles } from '../../hooks/crop/useCropEdgeHandles';
 import { findTransformSnap } from '../../utils/snapping';
-import { cropOriginForStationaryWindow } from '../../utils/photoFraming';
+import type { Bounds } from '../../utils/coordinates';
+import {
+  commitCropSession,
+  cropOriginForStationaryWindow,
+  cropSessionToCanvas,
+  getCropWindow,
+  toCropSessionElement,
+  toDisplayCrop,
+  type CropSessionCommit,
+} from '../../utils/photoFraming';
+import { planCropModeImage } from '../../utils/konvaPhotoProps';
 import {
   contentRenderScale,
   contentPivotDisplay,
   minImageScaleForRotation,
   clampWindowToRotatedImage,
+  limitRectToRotatedImage,
+  rotatedImageBounds,
 } from '../../utils/contentRotation';
 import { CropOverlayDarkOverlay } from './CropOverlayDarkOverlay';
 import { CropRotationDial } from './CropRotationDial';
@@ -27,14 +39,9 @@ interface CropOverlayProps {
   fullBounds: { width: number; height: number };
   // Aspect ratio to apply (w/h). When changed, crop rect is resized to fit this ratio.
   aspectRatio: number | null;
-  onCropConfirm: (crop: {
-    cropX: number;
-    cropY: number;
-    cropWidth: number;
-    cropHeight: number;
-    newWidth: number;
-    newHeight: number;
-  }) => void;
+  // Receives the finished frame (canvas position + size) and the stored,
+  // source-space crop window — ready to write onto the element.
+  onCropConfirm: (commit: CropSessionCommit) => void;
   onCancel: () => void;
   // Option/Alt held: arms panning the image under the crop box (and disables
   // dragging the box itself, since the gesture now moves the picture). Shares
@@ -60,7 +67,8 @@ interface CropOverlayProps {
   // Reset key - when changed, resets crop rect to full bounds
   resetKey?: number;
   // Live content rotation (degrees) from the crop toolbar's Straighten
-  // slider. Preview-only during crop mode; committed on Apply.
+  // slider, in DISPLAY space (toDisplayRotation of the stored angle).
+  // Preview-only during crop mode; committed on Apply.
   contentRotation: number;
   // Setter for the Straighten value — invoked by crop-local undo/redo to
   // restore rotation from history entries.
@@ -72,15 +80,15 @@ interface CropOverlayProps {
 }
 
 export function CropOverlay({
-  element,
+  element: canvasElement,
   fullBounds,
   aspectRatio,
-  onCropConfirm,
+  onCropConfirm: onCanvasCropConfirm,
   onCancel,
   panModifierPressed,
-  onElementDrag,
-  onElementScale,
-  snapEnabled,
+  onElementDrag: onCanvasElementDrag,
+  onElementScale: onStoredElementScale,
+  snapEnabled: snapPreferenceEnabled,
   snapSettings,
   elements,
   totalDesignWidth,
@@ -93,11 +101,64 @@ export function CropOverlay({
   onContentRotationChange,
   applyRef,
 }: CropOverlayProps) {
-  // Store the existing crop values
-  const existingCropX = element.cropX ?? 0;
-  const existingCropY = element.cropY ?? 0;
-  const existingCropW = element.cropWidth ?? 1;
-  const existingCropH = element.cropHeight ?? 1;
+  // ── Session space ────────────────────────────────────────────────────
+  // Everything below works on the element as the crop session sees it:
+  // upright in its own axes (canvas rotated by −element.rotation) with the
+  // window measured on the mirrored image when flipped (see
+  // toCropSessionElement). The overlay is drawn inside a Group rotated back
+  // by element.rotation, and the three callbacks convert at the boundary, so
+  // none of the box/handle/clamp maths needs to know about canvas rotation
+  // or flips. Upright and unflipped, session space IS canvas space.
+  const canvasRotation = canvasElement.rotation ?? 0;
+  const element = useMemo(() => toCropSessionElement(canvasElement), [canvasElement]);
+  // Snap lines are canvas-axis lines; they mean nothing to a tilted frame.
+  const snapEnabled = snapPreferenceEnabled && !canvasRotation;
+  const flipX = !!canvasElement.flipX;
+  const flipY = !!canvasElement.flipY;
+  const onElementDrag = useCallback(
+    (x: number, y: number) => {
+      const p = cropSessionToCanvas({ x, y }, canvasRotation);
+      onCanvasElementDrag(p.x, p.y);
+    },
+    [onCanvasElementDrag, canvasRotation]
+  );
+  const onElementScale = useCallback(
+    (crop: { cropX: number; cropY: number; cropWidth: number; cropHeight: number }) => {
+      onStoredElementScale(toDisplayCrop(crop, flipX, flipY));
+    },
+    [onStoredElementScale, flipX, flipY]
+  );
+  const canvasElementRef = useRef(canvasElement);
+  canvasElementRef.current = canvasElement;
+  // `contentRotation` (the Straighten value) is the DISPLAY angle — the tilt
+  // the user sees — and is converted back to the stored angle on commit.
+  const displayRotationRef = useRef(contentRotation);
+  displayRotationRef.current = contentRotation;
+  const onCropConfirm = useCallback(
+    (result: {
+      cropX: number;
+      cropY: number;
+      cropWidth: number;
+      cropHeight: number;
+      newWidth: number;
+      newHeight: number;
+    }) =>
+      onCanvasCropConfirm(
+        commitCropSession(canvasElementRef.current, {
+          ...result,
+          contentRotation: displayRotationRef.current,
+        })
+      ),
+    [onCanvasCropConfirm]
+  );
+
+  // Store the existing crop values (session/display space)
+  const {
+    cropX: existingCropX,
+    cropY: existingCropY,
+    cropWidth: existingCropW,
+    cropHeight: existingCropH,
+  } = getCropWindow(element);
 
   // Track shift key for proportional resizing
   const isShiftPressed = useRef(false);
@@ -108,18 +169,17 @@ export function CropOverlay({
     rectY: number;
     elementX: number;
     elementY: number;
-    cropRect: { x: number; y: number; width: number; height: number };
+    cropRect: Bounds;
     // Full bounds position at drag start (in design coordinates)
     fullBoundsX: number;
     fullBoundsY: number;
     // Canvas coordinates of crop rect for stationary overlay (in design coordinates)
     cropCanvasX: number;
     cropCanvasY: number;
-    // Layer scale at drag start (needed because dragBoundFunc works in screen coords)
-    layerScale: number;
-    // Layer x/y offset at drag start (viewport window offset) - needed for correct stage coord conversion
-    layerX: number;
-    layerY: number;
+    // Absolute transform of the drag layer's parent at drag start:
+    // dragBoundFunc works in absolute (screen) coordinates, and the parent
+    // carries the layer's zoom/offset AND the frame's canvas rotation.
+    parentTransform: Konva.Transform;
   } | null>(null);
 
   // Calculate full bounds position in design coordinates
@@ -224,6 +284,7 @@ export function CropOverlay({
     snapCropRectTransform,
     setActiveGuides,
     getHandlePosition,
+    contentRotation,
   });
 
   // Edge handle drag logic is handled by useCropEdgeHandles hook
@@ -243,6 +304,10 @@ export function CropOverlay({
 
     const rightEdge = cropRect.x + cropRect.width;
     const bottomEdge = cropRect.y + cropRect.height;
+    // Image extent the corner may reach: the image rect upright, the rotated
+    // image's bounding box when straightened (the exact tilted-edge stop is
+    // applied after snapping, below).
+    const b = rotatedImageBounds(fullBounds.width, fullBounds.height, contentRotation);
 
     let newRect = { ...cropRect };
 
@@ -251,8 +316,8 @@ export function CropOverlay({
       // Each corner only affects its two incident edges
       switch (corner) {
         case 'top-left': {
-          const newX = Math.max(0, Math.min(nodeX, rightEdge - 20));
-          const newY = Math.max(0, Math.min(nodeY, bottomEdge - 20));
+          const newX = Math.max(b.minX, Math.min(nodeX, rightEdge - 20));
+          const newY = Math.max(b.minY, Math.min(nodeY, bottomEdge - 20));
           newRect = {
             x: newX,
             y: newY,
@@ -262,8 +327,8 @@ export function CropOverlay({
           break;
         }
         case 'top-right': {
-          const newY = Math.max(0, Math.min(nodeY, bottomEdge - 20));
-          const newWidth = Math.max(20, Math.min(nodeX - cropRect.x, fullBounds.width - cropRect.x));
+          const newY = Math.max(b.minY, Math.min(nodeY, bottomEdge - 20));
+          const newWidth = Math.max(20, Math.min(nodeX - cropRect.x, b.maxX - cropRect.x));
           newRect = {
             x: cropRect.x,
             y: newY,
@@ -273,8 +338,8 @@ export function CropOverlay({
           break;
         }
         case 'bottom-left': {
-          const newX = Math.max(0, Math.min(nodeX, rightEdge - 20));
-          const newHeight = Math.max(20, Math.min(nodeY - cropRect.y, fullBounds.height - cropRect.y));
+          const newX = Math.max(b.minX, Math.min(nodeX, rightEdge - 20));
+          const newHeight = Math.max(20, Math.min(nodeY - cropRect.y, b.maxY - cropRect.y));
           newRect = {
             x: newX,
             y: cropRect.y,
@@ -284,8 +349,8 @@ export function CropOverlay({
           break;
         }
         case 'bottom-right': {
-          const newWidth = Math.max(20, Math.min(nodeX - cropRect.x, fullBounds.width - cropRect.x));
-          const newHeight = Math.max(20, Math.min(nodeY - cropRect.y, fullBounds.height - cropRect.y));
+          const newWidth = Math.max(20, Math.min(nodeX - cropRect.x, b.maxX - cropRect.x));
+          const newHeight = Math.max(20, Math.min(nodeY - cropRect.y, b.maxY - cropRect.y));
           newRect = {
             x: cropRect.x,
             y: cropRect.y,
@@ -301,14 +366,14 @@ export function CropOverlay({
       switch (corner) {
         case 'top-left': {
           // Calculate raw desired position
-          const rawX = Math.max(0, Math.min(nodeX, rightEdge - 20));
-          const rawY = Math.max(0, Math.min(nodeY, bottomEdge - 20));
+          const rawX = Math.max(b.minX, Math.min(nodeX, rightEdge - 20));
+          const rawY = Math.max(b.minY, Math.min(nodeY, bottomEdge - 20));
           const rawWidth = rightEdge - rawX;
           const rawHeight = bottomEdge - rawY;
 
           // Calculate max dimensions allowed by bounds
-          const maxWidth = rightEdge; // Can't go past x=0
-          const maxHeight = bottomEdge; // Can't go past y=0
+          const maxWidth = rightEdge - b.minX; // Can't go past the left bound
+          const maxHeight = bottomEdge - b.minY; // Can't go past the top bound
 
           // Determine which dimension is the constraint
           const widthFromHeight = rawHeight * lockedRatio;
@@ -342,11 +407,11 @@ export function CropOverlay({
         }
         case 'top-right': {
           const rawWidth = Math.max(20, nodeX - cropRect.x);
-          const rawY = Math.max(0, Math.min(nodeY, bottomEdge - 20));
+          const rawY = Math.max(b.minY, Math.min(nodeY, bottomEdge - 20));
           const rawHeight = bottomEdge - rawY;
 
-          const maxWidth = fullBounds.width - cropRect.x;
-          const maxHeight = bottomEdge;
+          const maxWidth = b.maxX - cropRect.x;
+          const maxHeight = bottomEdge - b.minY;
 
           const widthFromHeight = rawHeight * lockedRatio;
 
@@ -374,12 +439,12 @@ export function CropOverlay({
           break;
         }
         case 'bottom-left': {
-          const rawX = Math.max(0, Math.min(nodeX, rightEdge - 20));
+          const rawX = Math.max(b.minX, Math.min(nodeX, rightEdge - 20));
           const rawWidth = rightEdge - rawX;
           const rawHeight = Math.max(20, nodeY - cropRect.y);
 
-          const maxWidth = rightEdge;
-          const maxHeight = fullBounds.height - cropRect.y;
+          const maxWidth = rightEdge - b.minX;
+          const maxHeight = b.maxY - cropRect.y;
 
           const widthFromHeight = rawHeight * lockedRatio;
 
@@ -410,8 +475,8 @@ export function CropOverlay({
           const rawWidth = Math.max(20, nodeX - cropRect.x);
           const rawHeight = Math.max(20, nodeY - cropRect.y);
 
-          const maxWidth = fullBounds.width - cropRect.x;
-          const maxHeight = fullBounds.height - cropRect.y;
+          const maxWidth = b.maxX - cropRect.x;
+          const maxHeight = b.maxY - cropRect.y;
 
           const widthFromHeight = rawHeight * lockedRatio;
 
@@ -497,7 +562,18 @@ export function CropOverlay({
       setActiveGuides([]);
     }
 
-    const clamped = clampCropRect(newRect);
+    // Straightened: stop the dragged edges at the tilted image edge, the
+    // opposite corner staying put. Upright: the plain axis clamp.
+    const clamped = contentRotation
+      ? limitRectToRotatedImage(
+          fullBounds.width,
+          fullBounds.height,
+          contentRotation,
+          cropRect,
+          newRect,
+          isLocked
+        )
+      : clampCropRect(newRect);
     setCropRect(clamped);
 
     // Reset handle position to match clamped values
@@ -537,6 +613,11 @@ export function CropOverlay({
   // Ref to store option+pan start data synchronously (state updates are async and cause dragBoundFunc issues)
   const panStartRef = useRef<typeof panStart>(null);
 
+  // Live content rotation for callbacks (move compensation below, the
+  // undo/redo restore and rotation watcher, and the option+scroll zoom).
+  const contentRotationLiveRef = useRef(contentRotation);
+  contentRotationLiveRef.current = contentRotation;
+
   // Watch for element position changes and adjust cropRect to keep it visually stationary
   // Skip during active option+pan drag - we handle that in onDragEnd
   useEffect(() => {
@@ -557,12 +638,14 @@ export function CropOverlay({
       setCropRect(prev => {
         const newX = prev.x - deltaX;
         const newY = prev.y - deltaY;
-        // Clamp within bounds
-        return {
-          ...prev,
-          x: Math.max(0, Math.min(newX, fullBounds.width - prev.width)),
-          y: Math.max(0, Math.min(newY, fullBounds.height - prev.height)),
-        };
+        // Same containment rule as every other crop path (rotated: tilted
+        // quad; 0°: the plain axis clamp).
+        return clampWindowToRotatedImage(
+          fullBounds.width,
+          fullBounds.height,
+          contentRotationLiveRef.current,
+          { ...prev, x: newX, y: newY }
+        );
       });
     }
     // Always update the ref to track current position
@@ -608,8 +691,6 @@ export function CropOverlay({
   // (Declared here, used by both the restore effect and the rotation
   // watcher below it.)
   const rotationRestoreInProgressRef = useRef(false);
-  const contentRotationLiveRef = useRef(contentRotation);
-  contentRotationLiveRef.current = contentRotation;
   const restoreVersion = useCropStore((s) => s.restoreVersion);
   const restoreDidMountRef = useRef(false);
   useEffect(() => {
@@ -682,6 +763,8 @@ export function CropOverlay({
   // Listen for Enter/Escape keys
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      // A modal or popover above the crop already handled this key.
+      if (e.defaultPrevented) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         confirmCrop(onCropConfirm);
@@ -974,6 +1057,17 @@ export function CropOverlay({
     if (refitAngleRef.current === contentRotation) return;
     refitAngleRef.current = contentRotation;
 
+    // Undo/redo restored the angle together with the rect and crop values of
+    // a consistent history entry. Refitting from the zoom reference here
+    // would overwrite that entry with a re-derived framing (the reference was
+    // re-anchored by any resize in between), so redo stopped being an exact
+    // inverse. Keep the restored state; just re-anchor the reference to it.
+    // (Layout effects run before the restore watcher clears the flag.)
+    if (rotationRestoreInProgressRef.current) {
+      reanchorRef.current();
+      return;
+    }
+
     const rect = scaleCropRectRef.current;
     const fb = scaleFullBoundsRef.current;
     if (!fb.width || !fb.height) return;
@@ -1061,7 +1155,7 @@ export function CropOverlay({
   // mirroring maps the corner set onto itself.
   let rotatedShadow: {
     footprint: { x: number; y: number }[];
-    hole: { x: number; y: number; width: number; height: number };
+    hole: Bounds;
   } | null = null;
   if (contentRotation) {
     const rect = overlayCropRect;
@@ -1140,20 +1234,14 @@ export function CropOverlay({
     if (!stage) return;
     const node = stage.findOne(`#${element.id}`) as Konva.Image | undefined;
     if (!node) return;
-    const flipSX = element.flipX ? -1 : 1;
-    const flipSY = element.flipY ? -1 : 1;
+    const flipSX = canvasElement.flipX ? -1 : 1;
+    const flipSY = canvasElement.flipY ? -1 : 1;
 
     if (!contentRotation) {
       if (previewAppliedRef.current) {
-        // Restore the crop-mode base attrs (mirror of the JSX props in
-        // CanvasElementRenderer's isBeingCropped branch).
-        node.offsetX(element.flipX ? fullBounds.width : 0);
-        node.offsetY(element.flipY ? fullBounds.height : 0);
-        node.x(fullBoundsX);
-        node.y(fullBoundsY);
-        node.rotation(element.rotation);
-        node.scaleX(flipSX);
-        node.scaleY(flipSY);
+        // Restore the crop-mode base attrs — the same plan the
+        // renderer's isBeingCropped branch draws from.
+        node.setAttrs(planCropModeImage(canvasElement));
         node.getLayer()?.batchDraw();
         previewAppliedRef.current = false;
       }
@@ -1189,11 +1277,14 @@ export function CropOverlay({
       existingCropX * fullBounds.width,
       existingCropY * fullBounds.height
     );
+    // The pivot is in session space; the image node lives on the canvas,
+    // outside the overlay's rotated Group, so carry it across here.
+    const pivotCanvas = cropSessionToCanvas(pivot, canvasRotation);
     node.offsetX(fullBounds.width / 2);
     node.offsetY(fullBounds.height / 2);
-    node.x(pivot.x);
-    node.y(pivot.y);
-    node.rotation(element.rotation + contentRotation);
+    node.x(pivotCanvas.x);
+    node.y(pivotCanvas.y);
+    node.rotation(canvasRotation + contentRotation);
     node.scaleX(s * flipSX);
     node.scaleY(s * flipSY);
     node.getLayer()?.batchDraw();
@@ -1201,7 +1292,9 @@ export function CropOverlay({
   });
 
   return (
-    <>
+    // Session space → canvas: the frame's own rotation about the canvas
+    // origin (see toCropSessionElement). Identity for an upright frame.
+    <Group rotation={canvasRotation}>
       {/* Stage-handle anchor for the rotation preview effect (always mounted) */}
       <Group ref={rotationPreviewRef} listening={false} />
 
@@ -1317,10 +1410,10 @@ export function CropOverlay({
         draggable
         onDragStart={(e) => {
           const node = e.target;
-          const layer = node.getLayer();
-          const layerScale = layer?.scaleX() ?? 1;
-          const layerX = layer?.x() ?? 0;
-          const layerY = layer?.y() ?? 0;
+          const parentTransform = (node.getParent() ?? node.getLayer())
+            ?.getAbsoluteTransform()
+            .copy();
+          if (!parentTransform) return;
           const actualRectX = node.x();
           const actualRectY = node.y();
 
@@ -1334,9 +1427,7 @@ export function CropOverlay({
             fullBoundsY: actualRectY,
             cropCanvasX: actualRectX + cropRect.x,
             cropCanvasY: actualRectY + cropRect.y,
-            layerScale,
-            layerX,
-            layerY,
+            parentTransform,
           };
 
           // Set ref SYNCHRONOUSLY so dragBoundFunc has immediate access
@@ -1345,20 +1436,22 @@ export function CropOverlay({
           setPanStart(startData);
         }}
         dragBoundFunc={(pos) => {
-          // CRITICAL: dragBoundFunc receives and returns SCREEN coordinates (stage space)
-          // But our design values (startX, cropRect, fullBounds) are in DESIGN coordinates
-          // We must convert everything to screen coords, do the math, then return screen coords
+          // dragBoundFunc receives and returns ABSOLUTE (screen) positions,
+          // while every value here is in session design units. Carry the
+          // candidate into the parent's space (zoom, viewport offset and the
+          // frame's canvas rotation all live in that transform), clamp
+          // there, and carry the result back.
           const start = panStartRef.current;
           if (!start) return pos;
 
-          const scale = start.layerScale;
-          // Layer has an x/y offset (viewport window offset) that must be included when converting
-          // design coordinates to stage coordinates: stageX = layerX + designX * scale
-          const startXScreen = start.layerX + start.rectX * scale;
-          const startYScreen = start.layerY + start.rectY * scale;
+          const toParent = start.parentTransform.copy().invert();
+          const local = toParent.point(pos);
+          const deltaX = local.x - start.rectX;
+          const deltaY = local.y - start.rectY;
           const startCrop = start.cropRect;
+          const toAbsolute = (dx: number, dy: number) =>
+            start.parentTransform.point({ x: start.rectX + dx, y: start.rectY + dy });
 
-          // Calculate bounds in design coords, then convert to screen
           // Rotated: the region the crop rect may occupy is a tilted quad,
           // so the two axes are coupled and cannot be clamped independently
           // the way the axis-aligned path below does. Turn the candidate
@@ -1371,33 +1464,23 @@ export function CropOverlay({
               fullBounds.height,
               rot,
               {
-                x: startCrop.x - (pos.x - startXScreen) / scale,
-                y: startCrop.y - (pos.y - startYScreen) / scale,
+                x: startCrop.x - deltaX,
+                y: startCrop.y - deltaY,
                 width: startCrop.width,
                 height: startCrop.height,
               }
             );
-            return {
-              x: startXScreen + (startCrop.x - candidate.x) * scale,
-              y: startYScreen + (startCrop.y - candidate.y) * scale,
-            };
+            return toAbsolute(startCrop.x - candidate.x, startCrop.y - candidate.y);
           }
 
-          const minDeltaXScreen = (startCrop.x + startCrop.width - fullBounds.width) * scale;
-          const maxDeltaXScreen = startCrop.x * scale;
-          const minDeltaYScreen = (startCrop.y + startCrop.height - fullBounds.height) * scale;
-          const maxDeltaYScreen = startCrop.y * scale;
-
-          // Calculate and clamp delta in screen coordinates
-          const deltaXScreen = pos.x - startXScreen;
-          const deltaYScreen = pos.y - startYScreen;
-          const clampedDeltaXScreen = Math.max(minDeltaXScreen, Math.min(deltaXScreen, maxDeltaXScreen));
-          const clampedDeltaYScreen = Math.max(minDeltaYScreen, Math.min(deltaYScreen, maxDeltaYScreen));
-
-          return {
-            x: startXScreen + clampedDeltaXScreen,
-            y: startYScreen + clampedDeltaYScreen,
-          };
+          const minDeltaX = startCrop.x + startCrop.width - fullBounds.width;
+          const maxDeltaX = startCrop.x;
+          const minDeltaY = startCrop.y + startCrop.height - fullBounds.height;
+          const maxDeltaY = startCrop.y;
+          return toAbsolute(
+            Math.max(minDeltaX, Math.min(deltaX, maxDeltaX)),
+            Math.max(minDeltaY, Math.min(deltaY, maxDeltaY))
+          );
         }}
         onDragMove={(e) => {
           const start = panStartRef.current;
@@ -1466,6 +1549,6 @@ export function CropOverlay({
         <Rect x={0} y={(panStart.cropRect.height * 2) / 3} width={panStart.cropRect.width} height={1} fill="rgba(255,255,255,0.4)" listening={false} />
       </Group>
     )}
-  </>
+  </Group>
   );
 }

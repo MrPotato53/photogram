@@ -120,18 +120,6 @@ export function useSlideExport({ stageRef, project, scale }: UseSlideExportProps
     [stageRef, project, scale]
   );
 
-  const renderSlideForExport = useCallback(
-    (
-      slideIndex: number,
-      pixelRatio: number,
-      format: 'png' | 'jpeg',
-      quality: number
-    ): string | null => {
-      return renderClean(slideIndex, pixelRatio, format, quality);
-    },
-    [renderClean]
-  );
-
   const renderSlideThumbnail = useCallback(
     (slideIndex: number): string | null => {
       return renderClean(slideIndex, 0.25, 'jpeg', 0.6);
@@ -151,5 +139,5 @@ export function useSlideExport({ stageRef, project, scale }: UseSlideExportProps
     [renderClean, project]
   );
 
-  return { renderSlideForExport, renderSlideThumbnail, renderSlideForPreview };
+  return { renderSlideThumbnail, renderSlideForPreview };
 }

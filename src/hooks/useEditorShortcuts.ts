@@ -3,7 +3,9 @@ import { usePanelStore, type PanelId } from '../stores/panelStore';
 import { useSlideStore } from '../stores/slideStore';
 import { useShortcutsStore } from '../stores/shortcutsStore';
 import { useElementStore } from '../stores/elementStore';
+import { useCropStore } from '../stores/cropStore';
 import type { ShortcutActionId } from '../utils/keyboardShortcuts/registry';
+import { isKeyboardEditableTarget } from './canvas/useCanvasKeyboard';
 
 interface UseEditorShortcutsOptions {
   onPreview: () => void;
@@ -31,9 +33,11 @@ export function useEditorShortcuts({ onPreview, onExport, onOpenShortcuts }: Use
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
-        return;
-      }
+      // A modal or focused panel already claimed the key. Space is exempt:
+      // CanvasArea preventDefaults it (to stop page scroll while arming
+      // space-pan), which must not disable a user binding on Space.
+      if (e.defaultPrevented && e.code !== 'Space') return;
+      if (isKeyboardEditableTarget(e.target)) return;
 
       const key = e.key.toLowerCase();
       if (swallowedKeysRef.current.has(key)) return;
@@ -55,6 +59,9 @@ export function useEditorShortcuts({ onPreview, onExport, onOpenShortcuts }: Use
 
       const handler = HANDLERS[actionId];
       if (!handler) return;
+      // Slide add/duplicate/delete would commit the cropping element's
+      // transient crop values to history; crop mode must exit first.
+      if (CROP_BLOCKED_ACTIONS.has(actionId) && useCropStore.getState().cropModeElementId) return;
 
       e.preventDefault();
       handler({ onPreview, onExport, onOpenShortcuts });
@@ -77,6 +84,13 @@ export function useEditorShortcuts({ onPreview, onExport, onOpenShortcuts }: Use
     };
   }, [onPreview, onExport, onOpenShortcuts]);
 }
+
+const CROP_BLOCKED_ACTIONS: ReadonlySet<ShortcutActionId> = new Set<ShortcutActionId>([
+  'newSlide',
+  'newSlideFromTemplate',
+  'duplicateCurrentSlide',
+  'deleteCurrentSlide',
+]);
 
 interface HandlerContext {
   onPreview: () => void;

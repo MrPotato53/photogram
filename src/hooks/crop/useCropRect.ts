@@ -5,13 +5,9 @@ import {
   clampWindowToRotatedImage,
 } from '../../utils/contentRotation';
 import { applyCropAspect, type AspectSession } from '../../utils/cropAspect';
+import type { Bounds } from '../../utils/coordinates';
 
-interface CropRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
+type CropRect = Bounds;
 
 interface UseCropRectOptions {
   fullBounds: { width: number; height: number };

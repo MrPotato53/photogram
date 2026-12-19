@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { useProjectStore } from '../stores/projectStore';
 import { preloadImage } from '../utils/imageCache';
+import type { MediaItem } from '../types';
 
 /**
  * Warms the image cache with everything the slide thumbnails will draw.
@@ -41,9 +42,14 @@ export function useSlideThumbnailPreload(): void {
 
     const handle = schedule(() => {
       if (cancelled) return;
+      // id → media, first occurrence wins (same result as mediaPool.find).
+      const mediaById = new Map<string, MediaItem>();
+      for (const m of mediaPool ?? []) {
+        if (!mediaById.has(m.id)) mediaById.set(m.id, m);
+      }
       for (const element of elements) {
         if (element.type !== 'photo' || !element.mediaId) continue;
-        const media = mediaPool?.find((m) => m.id === element.mediaId);
+        const media = mediaById.get(element.mediaId);
         // Same source the panel picks — pool thumbnail first. Warming the
         // full-resolution `assetPath` instead would decode originals the
         // thumbnails never draw, and would evict the canvas's own images

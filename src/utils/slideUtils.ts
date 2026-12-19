@@ -68,15 +68,3 @@ export function toSlideRelativeX(globalX: number, slideIndex: number, slideWidth
   return globalX - slideStartX;
 }
 
-/**
- * Convert a slide-relative X coordinate to global X coordinate.
- * @param slideRelativeX - X position relative to the slide (0 to slideWidth)
- * @param slideIndex - Slide index (0-based)
- * @param slideWidth - Width of a single slide in design coordinates
- * @returns X position in global design coordinates
- */
-export function toGlobalX(slideRelativeX: number, slideIndex: number, slideWidth: number): number {
-  const slideStartX = slideIndex * slideWidth;
-  return slideStartX + slideRelativeX;
-}
-

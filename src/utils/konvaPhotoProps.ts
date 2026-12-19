@@ -1,6 +1,14 @@
 import type { Element } from '../types';
 import { contentRenderScale, contentPivotLocalOffset } from './contentRotation';
-import { getCropWindow, getFullImageRect, hasCrop } from './photoFraming';
+import {
+  getCropWindow,
+  getDisplayCropWindow,
+  getFullImageRect,
+  rotateVector,
+  toCropSessionElement,
+  toDisplayRotation,
+  hasCrop,
+} from './photoFraming';
 
 /**
  * Konva props for drawing a photo element — the one description of "what
@@ -81,7 +89,11 @@ export function planPhotoDraw(
 
   if (contentRotation !== 0) {
     const full = getFullImageRect(element);
-    const crop = getCropWindow(element);
+    // The whole image is mirrored about its own centre below, so the window
+    // is positioned on the MIRRORED image (display space). Using the stored
+    // (source-space) origin here is what used to show the opposite side of a
+    // flipped, off-centre crop the moment it was straightened.
+    const crop = getDisplayCropWindow(element);
     // Window origin in the full image's own pixel space.
     const winX = crop.cropX * full.width;
     const winY = crop.cropY * full.height;
@@ -98,7 +110,8 @@ export function planPhotoDraw(
     );
     // Pivot is the full image's OWN centre, which is flip-invariant
     // (full.width / 2 === full.width - full.width / 2) — no flip-conditional
-    // offset needed here, unlike the flat branch.
+    // offset needed here, unlike the flat branch; the flip is accounted for
+    // by measuring the window in display space above.
     const local = contentPivotLocalOffset(full.width, full.height, winX, winY);
 
     return {
@@ -115,7 +128,9 @@ export function planPhotoDraw(
         y: local.y,
         width: full.width,
         height: full.height,
-        rotation: contentRotation,
+        // The tilt as seen: a single mirror reverses it, so flipping a
+        // straightened photo mirrors the view instead of re-tilting it.
+        rotation: toDisplayRotation(contentRotation, element.flipX, element.flipY),
         scaleX: cover * flipScaleX,
         scaleY: cover * flipScaleY,
         offsetX: full.width / 2,
@@ -148,5 +163,42 @@ export function planPhotoDraw(
           }
         : undefined,
     },
+  };
+}
+
+/** Konva attrs for the crop-mode image node (whole image behind the box). */
+export interface CropModeImageAttrs {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  scaleX: number;
+  scaleY: number;
+  offsetX: number;
+  offsetY: number;
+}
+
+/**
+ * Crop mode draws the WHOLE (mirrored, if flipped) image so the stored window
+ * lands exactly on the frame — the same pixels the canvas shows — laid out in
+ * the frame's own rotated axes (see toCropSessionElement). Shared by the
+ * renderer's crop-mode branch and the crop overlay's preview reset so the two
+ * can't disagree.
+ */
+export function planCropModeImage(element: Element): CropModeImageAttrs {
+  const rotation = element.rotation ?? 0;
+  const full = getFullImageRect(toCropSessionElement(element));
+  const origin = rotateVector(full.x, full.y, rotation);
+  return {
+    x: origin.x,
+    y: origin.y,
+    width: full.width,
+    height: full.height,
+    rotation,
+    scaleX: element.flipX ? -1 : 1,
+    scaleY: element.flipY ? -1 : 1,
+    offsetX: element.flipX ? full.width : 0,
+    offsetY: element.flipY ? full.height : 0,
   };
 }

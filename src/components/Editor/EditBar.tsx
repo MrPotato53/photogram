@@ -15,11 +15,18 @@ import {
   CropIcon,
   FlipHorizontalIcon,
   FlipVerticalIcon,
+  LockIcon,
   MagnetIcon,
   ResetCropIcon,
+  UnlockIcon,
 } from '../common/icons';
 import type { Element } from '../../types';
 import { DESIGN_HEIGHT, getSlideWidth } from '../../utils/designConstants';
+import { getHomeSlideIndex, toGlobalX, toSlideLocalX } from '../../utils/slidePosition';
+import { formatKeystroke } from '../../utils/keyboardShortcuts/keystroke';
+import { REGISTRY_BY_ID } from '../../utils/keyboardShortcuts/registry';
+
+const LOCK_SHORTCUT_HINT = formatKeystroke(REGISTRY_BY_ID['canvas.toggleLock']?.defaultBinding ?? '');
 
 // Toolbar icon button
 interface IconButtonProps {
@@ -42,9 +49,9 @@ function IconButton({ icon, label, onClick, disabled = false, active = false, is
       className={clsx(
         'p-1.5 rounded transition-colors',
         disabled
-          ? 'text-gray-600 cursor-not-allowed'
+          ? 'text-theme-text-muted opacity-50 cursor-not-allowed'
           : active
-          ? 'text-blue-400 bg-blue-500/20 hover:bg-blue-500/30'
+          ? 'text-theme-accent-text bg-theme-accent/20 hover:bg-theme-accent/30'
           : 'text-theme-text-secondary hover:text-theme-text hover:bg-theme-bg-tertiary'
       )}
     >
@@ -118,7 +125,7 @@ function SnapSettingsPopover({
             type="checkbox"
             checked={snapEnabled}
             onChange={(e) => setSnapEnabled(e.target.checked)}
-            className="w-4 h-4 rounded bg-theme-bg border-theme-border text-blue-500 focus:ring-blue-500 focus:ring-offset-0"
+            className="w-4 h-4 rounded bg-theme-bg border-theme-border text-theme-accent focus:ring-theme-focus focus:ring-offset-0"
           />
         </label>
 
@@ -135,8 +142,8 @@ function SnapSettingsPopover({
                 className={clsx(
                   'p-1 rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed',
                   snapSettings.canvas.show
-                    ? 'text-blue-400 bg-blue-500/20'
-                    : 'text-gray-500 hover:text-gray-400'
+                    ? 'text-theme-accent-text bg-theme-accent/20'
+                    : 'text-theme-text-muted hover:text-theme-text-secondary'
                 )}
                 title="Show guides"
               >
@@ -150,7 +157,7 @@ function SnapSettingsPopover({
                 checked={snapSettings.canvas.enabled}
                 onChange={(e) => setSnapTypeEnabled('canvas', e.target.checked)}
                 disabled={!snapEnabled}
-                className="w-4 h-4 rounded bg-theme-bg border-theme-border text-blue-500 focus:ring-blue-500 focus:ring-offset-0 disabled:opacity-50"
+                className="w-4 h-4 rounded bg-theme-bg border-theme-border text-theme-accent focus:ring-theme-focus focus:ring-offset-0 disabled:opacity-50"
               />
             </div>
           </div>
@@ -163,7 +170,7 @@ function SnapSettingsPopover({
               checked={snapSettings.elements}
               onChange={(e) => updateSnapSettings({ elements: e.target.checked })}
               disabled={!snapEnabled}
-              className="w-4 h-4 rounded bg-theme-bg border-theme-border text-blue-500 focus:ring-blue-500 focus:ring-offset-0 disabled:opacity-50"
+              className="w-4 h-4 rounded bg-theme-bg border-theme-border text-theme-accent focus:ring-theme-focus focus:ring-offset-0 disabled:opacity-50"
             />
           </div>
 
@@ -178,8 +185,8 @@ function SnapSettingsPopover({
                   className={clsx(
                     'p-1 rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed',
                     snapSettings.margin.show
-                      ? 'text-blue-400 bg-blue-500/20'
-                      : 'text-gray-500 hover:text-gray-400'
+                      ? 'text-theme-accent-text bg-theme-accent/20'
+                      : 'text-theme-text-muted hover:text-theme-text-secondary'
                   )}
                   title="Show guides"
                 >
@@ -193,7 +200,7 @@ function SnapSettingsPopover({
                   checked={snapSettings.margin.enabled}
                   onChange={(e) => setSnapTypeEnabled('margin', e.target.checked)}
                   disabled={!snapEnabled}
-                  className="w-4 h-4 rounded bg-theme-bg border-theme-border text-blue-500 focus:ring-blue-500 focus:ring-offset-0 disabled:opacity-50"
+                  className="w-4 h-4 rounded bg-theme-bg border-theme-border text-theme-accent focus:ring-theme-focus focus:ring-offset-0 disabled:opacity-50"
                 />
               </div>
             </div>
@@ -223,8 +230,8 @@ function SnapSettingsPopover({
                   className={clsx(
                     'p-1 rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed',
                     snapSettings.grid.show
-                      ? 'text-blue-400 bg-blue-500/20'
-                      : 'text-gray-500 hover:text-gray-400'
+                      ? 'text-theme-accent-text bg-theme-accent/20'
+                      : 'text-theme-text-muted hover:text-theme-text-secondary'
                   )}
                   title="Show guides"
                 >
@@ -238,7 +245,7 @@ function SnapSettingsPopover({
                   checked={snapSettings.grid.enabled}
                   onChange={(e) => setSnapTypeEnabled('grid', e.target.checked)}
                   disabled={!snapEnabled}
-                  className="w-4 h-4 rounded bg-theme-bg border-theme-border text-blue-500 focus:ring-blue-500 focus:ring-offset-0 disabled:opacity-50"
+                  className="w-4 h-4 rounded bg-theme-bg border-theme-border text-theme-accent focus:ring-theme-focus focus:ring-offset-0 disabled:opacity-50"
                 />
               </div>
             </div>
@@ -291,6 +298,7 @@ export function EditBar() {
   const selectedElementId = useElementStore((s) => s.selectedElementId);
   const updateElement = useElementStore((s) => s.updateElement);
   const updateElementLocal = useElementStore((s) => s.updateElementLocal);
+  const toggleLock = useElementStore((s) => s.toggleLock);
   const editBarOpen = usePanelStore((s) => s.panels.editBar.isOpen);
   const togglePanel = usePanelStore((s) => s.togglePanel);
   const cropModeElementId = useCropStore((s) => s.cropModeElementId);
@@ -304,6 +312,12 @@ export function EditBar() {
 
   const [snapPopoverOpen, setSnapPopoverOpen] = useState(false);
   const snapTriggerRef = useRef<HTMLButtonElement>(null);
+  // Slide the X field is measured from while an edit is under way. A scrub
+  // can carry the element's centre onto the next slide; re-deriving the
+  // home slide mid-drag would make the value jump by a slide width and the
+  // drag would land somewhere else. Valid only while the element's x is
+  // still the one this field last wrote (anything else moving it resets).
+  const positionFrameRef = useRef<{ elementId: string; slideIndex: number; x: number } | null>(null);
 
   // Get selected element from project's global elements
   const elements = project?.elements || [];
@@ -319,9 +333,21 @@ export function EditBar() {
 
   const isElementSelected = !!selectedElement;
   const isCropping = !!cropModeElementId;
+  const isLocked = !!selectedElement?.locked;
+  // Every element control below is off while cropping or locked.
+  const canEdit = isElementSelected && !isCropping && !isLocked;
 
   // Design dimensions (canvas size)
   const designWidth = project ? getSlideWidth(project.aspectRatio) : 1920;
+  const numSlides = project?.slides.length ?? 1;
+
+  /** Slide whose left edge X is measured from (see positionFrameRef). */
+  const getPositionSlide = (el: Element): number => {
+    const frame = positionFrameRef.current;
+    if (frame && frame.elementId === el.id && frame.x === el.x) return frame.slideIndex;
+    return getHomeSlideIndex(el, designWidth, numSlides);
+  };
+  const positionSlideIndex = selectedElement ? getPositionSlide(selectedElement) : 0;
 
   // Calculate the "fit size" - size the image would be if it filled the canvas (contain fit)
   // This becomes our 100% baseline, making scale more intuitive
@@ -365,7 +391,7 @@ export function EditBar() {
   ) => {
     // Read fresh state: during a scrub the store moves ahead of this render.
     const el = useProjectStore.getState().project?.elements.find((e) => e.id === selectedElementId);
-    if (!el) return;
+    if (!el || el.locked) return;
     const updates = build(el);
     if (!updates) return;
     if (phase === 'live') updateElementLocal(el.id, updates);
@@ -374,7 +400,7 @@ export function EditBar() {
 
   const handleCrop = () => {
     // Photos only — placeholders have no image to crop
-    if (!selectedElement || selectedElement.type !== 'photo') return;
+    if (!selectedElement || selectedElement.type !== 'photo' || selectedElement.locked) return;
     enterCropMode(selectedElement.id);
   };
 
@@ -400,14 +426,26 @@ export function EditBar() {
       phase
     );
 
+  // X is shown relative to the element's home slide (y is already slide-
+  // local: the slides sit in one row). The point is the element's anchor,
+  // its unrotated top-left, as before.
   const handlePosition = (axis: 'x' | 'y', phase: 'live' | 'commit') => (v: number) =>
-    applyToSelected(() => ({ [axis]: v }), phase);
+    applyToSelected((el) => {
+      if (axis === 'y') return { y: v };
+      const slideIndex = getPositionSlide(el);
+      const x = toGlobalX(v, slideIndex, designWidth);
+      // Stays pinned after a commit too (released on blur, selection change
+      // or an outside move), so a scrub that crossed a slide edge doesn't
+      // make the shown value jump by a slide width when it ends.
+      positionFrameRef.current = { elementId: el.id, slideIndex, x };
+      return { x };
+    }, phase);
 
   const handleResetScale = () => handleScale('commit')(100);
   const handleResetRotation = () => handleRotation('commit')(0);
 
   const isCropResettable = !!selectedElement && canResetCrop(selectedElement);
-  const canEditBorder = !!selectedElement && canHaveBorder(selectedElement) && !isCropping;
+  const canEditBorder = !!selectedElement && canHaveBorder(selectedElement) && canEdit;
 
   /** Toggle the border editor under the button, adding a default border first. */
   const handleBorderButton = (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -456,20 +494,32 @@ export function EditBar() {
         {/* Center: Main controls */}
         <div className="flex items-center gap-3">
 
+        {/* Lock: when on, every other element control is disabled */}
+        <IconButton
+          icon={isLocked ? <LockIcon /> : <UnlockIcon />}
+          label={`${isLocked ? 'Unlock' : 'Lock'} (${LOCK_SHORTCUT_HINT})`}
+          onClick={() => selectedElement && toggleLock(selectedElement.id)}
+          disabled={!isElementSelected || isCropping}
+          active={isLocked}
+        />
+
+        {/* Separator */}
+        <div className="w-px h-5 bg-theme-border" />
+
         {/* Flip buttons */}
         <div className="flex items-center gap-0.5">
           <IconButton
             icon={<FlipHorizontalIcon />}
             label="Flip Horizontal"
             onClick={() => selectedElement && toggleFlip(selectedElement.id, 'x')}
-            disabled={!isElementSelected || isCropping}
+            disabled={!canEdit}
             active={selectedElement?.flipX}
           />
           <IconButton
             icon={<FlipVerticalIcon />}
             label="Flip Vertical"
             onClick={() => selectedElement && toggleFlip(selectedElement.id, 'y')}
-            disabled={!isElementSelected || isCropping}
+            disabled={!canEdit}
             active={selectedElement?.flipY}
           />
         </div>
@@ -483,14 +533,14 @@ export function EditBar() {
             icon={<CropIcon />}
             label="Crop (C)"
             onClick={handleCrop}
-            disabled={!isElementSelected || selectedElement?.type !== 'photo'}
+            disabled={!isElementSelected || isLocked || selectedElement?.type !== 'photo'}
             active={isCropping}
           />
           <IconButton
             icon={<ResetCropIcon />}
             label="Reset Crop"
             onClick={() => selectedElement && resetCrop(selectedElement.id)}
-            disabled={!isCropResettable || isCropping}
+            disabled={!isCropResettable || !canEdit}
           />
         </div>
 
@@ -522,16 +572,23 @@ export function EditBar() {
 
         {/* Transform controls */}
         <div className="flex items-center gap-2">
-          {/* Position X */}
-          <div className="flex items-center gap-1">
+          {/* Position X — leaving the field re-derives the home slide */}
+          <div
+            className="flex items-center gap-1"
+            onBlur={() => {
+              positionFrameRef.current = null;
+            }}
+          >
             <span className="text-xs text-theme-text-muted">X:</span>
             <NumberInput
-              value={Math.round(selectedElement?.x ?? 0)}
+              value={Math.round(
+                selectedElement ? toSlideLocalX(selectedElement.x, positionSlideIndex, designWidth) : 0
+              )}
               onChange={handlePosition('x', 'commit')}
               onScrub={handlePosition('x', 'live')}
-              disabled={!isElementSelected || isCropping}
+              disabled={!canEdit}
               className="w-16"
-              title="X Position (drag to adjust, Shift = fine)"
+              title={`X from the left edge of slide ${positionSlideIndex + 1} (drag to adjust, Shift = fine)`}
             />
           </div>
 
@@ -542,9 +599,9 @@ export function EditBar() {
               value={Math.round(selectedElement?.y ?? 0)}
               onChange={handlePosition('y', 'commit')}
               onScrub={handlePosition('y', 'live')}
-              disabled={!isElementSelected || isCropping}
+              disabled={!canEdit}
               className="w-16"
-              title="Y Position (drag to adjust, Shift = fine)"
+              title="Y from the top edge of the slide (drag to adjust, Shift = fine)"
             />
           </div>
 
@@ -560,7 +617,7 @@ export function EditBar() {
               min={1}
               max={500}
               step={1}
-              disabled={!isElementSelected || isCropping}
+              disabled={!canEdit}
               suffix="%"
               className="w-20"
               title="Scale (drag to adjust, Shift = fine; double-click to reset to 100%)"
@@ -577,7 +634,7 @@ export function EditBar() {
               onDoubleClick={handleResetRotation}
               step={15}
               scrubRate={0.5}
-              disabled={!isElementSelected || isCropping}
+              disabled={!canEdit}
               suffix="°"
               className="w-20"
               title="Rotation (drag to adjust, Shift = fine; double-click to reset)"
@@ -596,7 +653,7 @@ export function EditBar() {
               className={clsx(
                 'flex items-center gap-1 pl-2 pr-1 py-1 rounded-l text-xs transition-colors',
                 snapEnabled
-                  ? 'bg-blue-500/20 text-blue-400'
+                  ? 'bg-theme-accent/20 text-theme-accent-text'
                   : 'text-theme-text-secondary hover:text-theme-text hover:bg-theme-bg-tertiary'
               )}
               title="Toggle snapping"
@@ -610,7 +667,7 @@ export function EditBar() {
               className={clsx(
                 'flex items-center px-1 py-1 rounded-r text-xs transition-colors border-l',
                 snapEnabled
-                  ? 'bg-blue-500/20 text-blue-400 border-blue-500/30'
+                  ? 'bg-theme-accent/20 text-theme-accent-text border-theme-accent/30'
                   : 'text-theme-text-secondary hover:text-theme-text hover:bg-theme-bg-tertiary border-theme-border'
               )}
               title="Snap settings"

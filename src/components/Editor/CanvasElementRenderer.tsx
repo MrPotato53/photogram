@@ -3,8 +3,7 @@ import type { RefObject } from 'react';
 import { Image as KonvaImage, Group, Rect } from 'react-konva';
 import type Konva from 'konva';
 import type { Element } from '../../types';
-import { getFullImageRect } from '../../utils/photoFraming';
-import { planPhotoDraw } from '../../utils/konvaPhotoProps';
+import { planCropModeImage, planPhotoDraw } from '../../utils/konvaPhotoProps';
 import { useNodeFollowers } from '../../hooks/canvas/useNodeFollowers';
 import { applyPhotoCache, photoRasterInfo, targetRasterRatio, type RasterPolicy } from '../../utils/photoRaster';
 import { registerRasterTarget } from '../../services/photoRasterQueue';
@@ -17,8 +16,8 @@ interface CanvasElementRendererProps {
   isBeingCropped: boolean;
   onElementClick: (elementId: string, e: Konva.KonvaEventObject<MouseEvent>) => void;
   onDragStart: (elementId: string) => void;
-  onDragMove: (elementId: string, e: Konva.KonvaEventObject<any>) => void;
-  onDragEnd: (elementId: string, e: Konva.KonvaEventObject<any>) => void;
+  onDragMove: (elementId: string, e: Konva.KonvaEventObject<DragEvent>) => void;
+  onDragEnd: (elementId: string, e: Konva.KonvaEventObject<DragEvent>) => void;
   onTransformEnd: (elementId: string, e: Konva.KonvaEventObject<Event>) => void;
   cropModeElementId: string | null;
   /**
@@ -175,6 +174,10 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
     // Toggling content rotation 0 ↔ non-zero remounts the image node into a
     // different tree shape; including it here re-caches the fresh node.
     element.contentRotation,
+    // Flip lives on the CHILD image in the rotated branch; the Group's
+    // bitmap cache doesn't see child changes, so re-cache on flip.
+    element.flipX,
+    element.flipY,
   ]);
 
   // Latest render inputs for the queue callbacks, which outlive renders.
@@ -362,10 +365,10 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
 
   if (isBeingCropped) {
     // Crop mode shows the WHOLE image behind the crop rectangle, so the node
-    // is grown out to the full image's rect rather than the frame's.
-    const full = getFullImageRect(element);
-    const fullOffsetX = element.flipX ? full.width : 0;
-    const fullOffsetY = element.flipY ? full.height : 0;
+    // is grown out to the full image's rect rather than the frame's — laid
+    // out in the frame's rotated axes with the stored window on the frame
+    // (shared with CropOverlay's preview reset; see planCropModeImage).
+    const cropModeImage = planCropModeImage(element);
 
     return (
       <KonvaImage
@@ -379,15 +382,7 @@ export const CanvasElementRenderer = memo(function CanvasElementRenderer({
         key={`${element.id}-cropmode`}
         id={element.id}
         image={loadedImage}
-        x={full.x}
-        y={full.y}
-        width={full.width}
-        height={full.height}
-        rotation={element.rotation}
-        scaleX={flipScaleX}
-        scaleY={flipScaleY}
-        offsetX={fullOffsetX}
-        offsetY={fullOffsetY}
+        {...cropModeImage}
         draggable={false}
         listening={false}
         perfectDrawEnabled={false}

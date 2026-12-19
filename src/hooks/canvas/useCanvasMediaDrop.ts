@@ -13,6 +13,9 @@ import { findFillBounds, type FillBounds } from '../../utils/snapping';
 import { coverCrop } from '../../utils/photoFraming';
 import { buildPhotoPayload } from '../../utils/photoTransfer';
 import { findPlaceholderAt, type ReplaceTarget } from './useCanvasFillMode';
+import { CANVAS_SIDE_MARGIN } from '../../constants/canvasLayout';
+import { nextZIndex } from '../../utils/zIndex';
+import { settleCropForProjectWrite } from '../../stores/cropWriteGuard';
 
 interface UseCanvasMediaDropOptions {
   stageContainerRef: React.RefObject<HTMLDivElement>;
@@ -121,7 +124,7 @@ export function useCanvasMediaDrop({
     if (!container) return null;
     const state = dropStateRef.current;
     const rect = container.getBoundingClientRect();
-    const sx = clientX - rect.left - 24;
+    const sx = clientX - rect.left - CANVAS_SIDE_MARGIN;
     const sy = clientY - rect.top;
     const totalScreenW = state.numSlides * state.canvasSize.width;
     if (sx < 0 || sx > totalScreenW || sy < 0 || sy > state.canvasSize.height) return null;
@@ -217,6 +220,11 @@ export function useCanvasMediaDrop({
       const dropX = pos.x;
       const dropY = pos.y;
 
+      // A drop writes the project (fill/replace via updateElement, new
+      // elements via addElement): leave any in-progress crop first so its
+      // transient framing isn't committed with it.
+      settleCropForProjectWrite();
+
       // --- Replace mode: R key held, replace target element's media ---
       if (replaceKeyRef.current) {
         const target = getReplacementTarget(dropX, dropY);
@@ -296,9 +304,7 @@ export function useCanvasMediaDrop({
         if (bounds.width > 0 && bounds.height > 0) {
           const crop = coverCrop(media.width, media.height, bounds.width, bounds.height);
 
-          const maxZIndex = state.elements.length > 0
-            ? Math.max(...state.elements.map(el => el.zIndex)) + 1
-            : 0;
+          const maxZIndex = nextZIndex(state.elements);
 
           const newElement: Element = {
             id: uuidv4(),
@@ -387,9 +393,7 @@ export function useCanvasMediaDrop({
       const x = Math.max(0, Math.min(dropX - elementWidth / 2, state.totalDesignWidth - elementWidth));
       const y = Math.max(0, Math.min(dropY - elementHeight / 2, state.designSize.height - elementHeight));
 
-      const maxZIndex = state.elements.length > 0
-        ? Math.max(...state.elements.map(el => el.zIndex)) + 1
-        : 0;
+      const maxZIndex = nextZIndex(state.elements);
 
       const newElement: Element = {
         id: uuidv4(),

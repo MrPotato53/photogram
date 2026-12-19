@@ -3,13 +3,9 @@ import type { Guide } from '../../types';
 import type { SnapSettings } from '../../stores/snapStore';
 import { calculateSnapLines, findSnap, findTransformSnap } from '../../utils/snapping';
 import type { Element } from '../../types';
+import type { Bounds } from '../../utils/coordinates';
 
-interface CropRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
+type CropRect = Bounds;
 
 interface UseCropSnappingOptions {
   snapEnabled: boolean;

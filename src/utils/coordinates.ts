@@ -1,154 +1,10 @@
 /**
- * Coordinate system utilities for converting between different coordinate spaces.
- * 
- * Coordinate Spaces:
- * - Design Space: Fixed coordinates based on DESIGN_HEIGHT (1080px per slide)
- *   - Global across all slides (x can be > slideWidth for multi-slide elements)
- *   - Stable regardless of screen size or zoom
- * - Screen Space: Actual pixel coordinates on the screen
- *   - Includes zoom and scale transformations
- *   - Relative to the viewport
- * - Canvas Space: Screen coordinates relative to the canvas/stage
- *   - Accounts for padding and scrolling
- *   - Used for Konva stage operations
+ * Design-space geometry helpers for rotated elements.
+ *
+ * Design space: fixed coordinates based on DESIGN_HEIGHT (1080px per slide),
+ * global across all slides (x can exceed one slide width for multi-slide
+ * elements) and independent of screen size or zoom.
  */
-
-/**
- * Convert screen coordinates to design coordinates.
- * @param screenX - X coordinate in screen space (pixels)
- * @param screenY - Y coordinate in screen space (pixels)
- * @param scale - Scale factor (canvasSize.height / DESIGN_HEIGHT)
- * @param zoomLevel - Zoom level multiplier
- * @returns Design coordinates
- */
-export function screenToDesign(
-  screenX: number,
-  screenY: number,
-  scale: number,
-  zoomLevel: number
-): { x: number; y: number } {
-  const combinedScale = scale * zoomLevel;
-  return {
-    x: screenX / combinedScale,
-    y: screenY / combinedScale,
-  };
-}
-
-/**
- * Convert design coordinates to screen coordinates.
- * @param designX - X coordinate in design space
- * @param designY - Y coordinate in design space
- * @param scale - Scale factor (canvasSize.height / DESIGN_HEIGHT)
- * @param zoomLevel - Zoom level multiplier
- * @returns Screen coordinates
- */
-export function designToScreen(
-  designX: number,
-  designY: number,
-  scale: number,
-  zoomLevel: number
-): { x: number; y: number } {
-  const combinedScale = scale * zoomLevel;
-  return {
-    x: designX * combinedScale,
-    y: designY * combinedScale,
-  };
-}
-
-/**
- * Convert canvas coordinates (with padding) to screen coordinates.
- * @param canvasX - X coordinate relative to canvas (includes padding)
- * @param canvasY - Y coordinate relative to canvas (includes padding)
- * @param paddingLeft - Left padding in pixels
- * @param paddingTop - Top padding in pixels
- * @returns Screen coordinates
- */
-export function canvasToScreen(
-  canvasX: number,
-  canvasY: number,
-  paddingLeft: number = 0,
-  paddingTop: number = 0
-): { x: number; y: number } {
-  return {
-    x: canvasX - paddingLeft,
-    y: canvasY - paddingTop,
-  };
-}
-
-/**
- * Convert screen coordinates to canvas coordinates (with padding).
- * @param screenX - X coordinate in screen space
- * @param screenY - Y coordinate in screen space
- * @param paddingLeft - Left padding in pixels
- * @param paddingTop - Top padding in pixels
- * @returns Canvas coordinates
- */
-export function screenToCanvas(
-  screenX: number,
-  screenY: number,
-  paddingLeft: number = 0,
-  paddingTop: number = 0
-): { x: number; y: number } {
-  return {
-    x: screenX + paddingLeft,
-    y: screenY + paddingTop,
-  };
-}
-
-/**
- * Convert canvas coordinates directly to design coordinates.
- * Useful when you have canvas coordinates from Konva stage operations.
- * @param canvasX - X coordinate relative to canvas
- * @param canvasY - Y coordinate relative to canvas
- * @param paddingLeft - Left padding in pixels
- * @param paddingTop - Top padding in pixels
- * @param scale - Scale factor (canvasSize.height / DESIGN_HEIGHT)
- * @param zoomLevel - Zoom level multiplier
- * @returns Design coordinates
- */
-export function canvasToDesign(
-  canvasX: number,
-  canvasY: number,
-  scale: number,
-  zoomLevel: number,
-  paddingLeft: number = 0,
-  paddingTop: number = 0
-): { x: number; y: number } {
-  const screen = canvasToScreen(canvasX, canvasY, paddingLeft, paddingTop);
-  return screenToDesign(screen.x, screen.y, scale, zoomLevel);
-}
-
-/**
- * Convert design coordinates directly to canvas coordinates.
- * @param designX - X coordinate in design space
- * @param designY - Y coordinate in design space
- * @param scale - Scale factor (canvasSize.height / DESIGN_HEIGHT)
- * @param zoomLevel - Zoom level multiplier
- * @param paddingLeft - Left padding in pixels
- * @param paddingTop - Top padding in pixels
- * @returns Canvas coordinates
- */
-export function designToCanvas(
-  designX: number,
-  designY: number,
-  scale: number,
-  zoomLevel: number,
-  paddingLeft: number = 0,
-  paddingTop: number = 0
-): { x: number; y: number } {
-  const screen = designToScreen(designX, designY, scale, zoomLevel);
-  return screenToCanvas(screen.x, screen.y, paddingLeft, paddingTop);
-}
-
-/**
- * Calculate the scale factor from canvas size to design size.
- * @param canvasHeight - Height of the canvas in pixels
- * @param designHeight - Design height (typically DESIGN_HEIGHT = 1080)
- * @returns Scale factor
- */
-export function calculateScale(canvasHeight: number, designHeight: number): number {
-  return canvasHeight > 0 ? canvasHeight / designHeight : 1;
-}
 
 export interface Bounds {
   x: number;
@@ -245,3 +101,32 @@ export function getRotatedBounds(
   };
 }
 
+
+/**
+ * Axis-aligned box, in design space, enclosing the visible (rotated)
+ * footprint of every element in `elements`. Null for an empty list.
+ *
+ * Used to centre a group (e.g. pasted elements) on a point: the centre of
+ * this box is where the group visually sits, which for rotated elements is
+ * not the centre of their unrotated x/y/width/height boxes.
+ */
+export function getGroupRotatedBounds(
+  elements: ReadonlyArray<{ x: number; y: number; width: number; height: number; rotation?: number }>
+): Bounds | null {
+  if (elements.length === 0) return null;
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  for (const el of elements) {
+    const b = getRotatedBounds(el.x, el.y, el.width, el.height, el.rotation);
+    minX = Math.min(minX, b.x);
+    minY = Math.min(minY, b.y);
+    maxX = Math.max(maxX, b.x + b.width);
+    maxY = Math.max(maxY, b.y + b.height);
+  }
+
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}

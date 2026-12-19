@@ -1,13 +1,11 @@
 import { create } from 'zustand';
 import { useElementStore } from './elementStore';
-import { flushPersistProject } from '../services/projectPersistence';
+import { useProjectStore } from './projectStore';
+import type { Element } from '../types';
+import { flushPersistProject, schedulePersistProject } from '../services/projectPersistence';
+import type { Bounds } from '../utils/coordinates';
 
-interface CropRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
+export type CropRect = Bounds;
 
 // A local crop-mode history entry captures everything that changes inside
 // crop mode: the dashed rectangle AND the underlying element position
@@ -26,8 +24,21 @@ export interface CropHistoryEntry {
   contentRotation: number;
 }
 
+/**
+ * The cropped element's fields as they were when crop mode opened. A crop
+ * session writes its live state into the project LOCALLY (option+pan,
+ * option+scroll, angle refit); leaving any way other than Apply must put
+ * these back, or the transient framing gets persisted/parked as if applied.
+ */
+export type CropOriginalState = Pick<
+  Element,
+  'x' | 'y' | 'cropX' | 'cropY' | 'cropWidth' | 'cropHeight'
+>;
+
 interface CropStoreState {
   cropModeElementId: string | null;
+  /** Pre-session snapshot of the cropped element (see CropOriginalState). */
+  cropOriginal: CropOriginalState | null;
 
   // Local crop history (lives only while in crop mode)
   cropHistory: CropHistoryEntry[];
@@ -37,14 +48,21 @@ interface CropStoreState {
   restoreTarget: CropHistoryEntry | null;
 
   enterCropMode: (elementId: string) => void;
+  /** Leave crop mode keeping whatever is on the element (used after Apply). */
   exitCropMode: () => void;
+  /**
+   * Leave crop mode DISCARDING the session: restore the element's pre-crop
+   * position and crop (local, no history, no backend write — the session
+   * never wrote either), then exit. Safe to call when not cropping. Anything
+   * that ends a session without Apply (Escape, Cancel, tab switch, actions
+   * that rewrite the project) should come through here.
+   */
+  cancelCropMode: () => void;
 
   initCropHistory: (entry: CropHistoryEntry) => void;
   pushCropHistory: (entry: CropHistoryEntry) => void;
   undoCropRect: () => boolean;
   redoCropRect: () => boolean;
-  canUndoCropRect: () => boolean;
-  canRedoCropRect: () => boolean;
 }
 
 const MAX_CROP_HISTORY = 50;
@@ -76,6 +94,7 @@ const cloneEntry = (e: CropHistoryEntry): CropHistoryEntry => ({
 
 export const useCropStore = create<CropStoreState>((set, get) => ({
   cropModeElementId: null,
+  cropOriginal: null,
   cropHistory: [],
   cropHistoryIndex: -1,
   restoreVersion: 0,
@@ -92,10 +111,26 @@ export const useCropStore = create<CropStoreState>((set, get) => ({
     // Crop cancel restores in-memory state locally and assumes the backend
     // still holds the pre-crop project. Flush any pending debounced write
     // NOW so no timer can fire mid-crop and persist transient crop state.
+    const element = useProjectStore
+      .getState()
+      .project?.elements.find((el) => el.id === elementId);
+    // A locked element can't be edited, and cropping is an edit. Guarding
+    // here covers every entry point (toolbar, context menu, keyboard).
+    if (element?.locked) return;
     flushPersistProject();
     useElementStore.getState().selectElement(elementId);
     set({
       cropModeElementId: elementId,
+      cropOriginal: element
+        ? {
+            x: element.x,
+            y: element.y,
+            cropX: element.cropX ?? 0,
+            cropY: element.cropY ?? 0,
+            cropWidth: element.cropWidth ?? 1,
+            cropHeight: element.cropHeight ?? 1,
+          }
+        : null,
       cropHistory: [],
       cropHistoryIndex: -1,
       restoreTarget: null,
@@ -105,10 +140,26 @@ export const useCropStore = create<CropStoreState>((set, get) => ({
   exitCropMode: () => {
     set({
       cropModeElementId: null,
+      cropOriginal: null,
       cropHistory: [],
       cropHistoryIndex: -1,
       restoreTarget: null,
     });
+  },
+
+  cancelCropMode: () => {
+    const { cropModeElementId, cropOriginal } = get();
+    if (!cropModeElementId) return;
+    if (cropOriginal) {
+      useElementStore.getState().updateElementLocal(cropModeElementId, { ...cropOriginal });
+      // Normally the backend already holds exactly this (entry flushed it and
+      // the session only wrote locally). But an action that persists the
+      // whole project mid-crop (slide add/duplicate, layer reorder) wrote the
+      // transient framing to disk; re-persisting the restored state makes
+      // disk match memory again. A no-op write in the common case.
+      schedulePersistProject();
+    }
+    get().exitCropMode();
   },
 
   initCropHistory: (entry: CropHistoryEntry) => {
@@ -160,11 +211,5 @@ export const useCropStore = create<CropStoreState>((set, get) => ({
       restoreVersion: restoreVersion + 1,
     });
     return true;
-  },
-
-  canUndoCropRect: () => get().cropHistoryIndex > 0,
-  canRedoCropRect: () => {
-    const { cropHistory, cropHistoryIndex } = get();
-    return cropHistoryIndex < cropHistory.length - 1;
   },
 }));

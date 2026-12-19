@@ -21,13 +21,22 @@ function findElement(elementId: string): Element | undefined {
   return useProjectStore.getState().project?.elements.find((e) => e.id === elementId);
 }
 
+/**
+ * The element if it may be edited. Locked elements refuse every command
+ * here, whichever surface (edit bar, menu, popover, shortcut) sends it.
+ */
+function findEditableElement(elementId: string): Element | undefined {
+  const element = findElement(elementId);
+  return element && !element.locked ? element : undefined;
+}
+
 function findMedia(element: Element): MediaItem | undefined {
   if (!element.mediaId) return undefined;
   return useProjectStore.getState().project?.mediaPool.find((m) => m.id === element.mediaId);
 }
 
 export function toggleFlip(elementId: string, axis: 'x' | 'y'): void {
-  const element = findElement(elementId);
+  const element = findEditableElement(elementId);
   if (!element) return;
   const updates = axis === 'x' ? { flipX: !element.flipX } : { flipY: !element.flipY };
   void useElementStore.getState().updateElement(elementId, updates);
@@ -40,7 +49,7 @@ export function canResetCrop(element: Element): boolean {
 
 /** Show the whole image again, keeping the visible part where it is. */
 export function resetCrop(elementId: string): void {
-  const element = findElement(elementId);
+  const element = findEditableElement(elementId);
   if (!element || !canResetCrop(element)) return;
   void useElementStore.getState().updateElement(elementId, {
     ...FULL_CROP,
@@ -66,7 +75,7 @@ export function isAspectDistorted(element: Element): boolean {
 
 /** Un-stretch: reshape the frame to the image's ratio, same area and centre. */
 export function resetAspectRatio(elementId: string): void {
-  const element = findElement(elementId);
+  const element = findEditableElement(elementId);
   const media = element ? findMedia(element) : undefined;
   const target = element && media ? sourceAspect(element, media) : null;
   if (!element || !target) return;
@@ -82,7 +91,7 @@ export function centerOnSlide(
   slideSize: { width: number; height: number },
   slideCount: number
 ): void {
-  const element = findElement(elementId);
+  const element = findEditableElement(elementId);
   if (!element) return;
   const center = getElementCenter(element);
   const slide = Math.min(Math.max(Math.floor(center.x / slideSize.width), 0), Math.max(slideCount - 1, 0));
@@ -112,7 +121,7 @@ export function setBorder(
   changes: Partial<ElementBorder>,
   phase: 'live' | 'commit' = 'commit'
 ): void {
-  const element = findElement(elementId);
+  const element = findEditableElement(elementId);
   if (!element || !canHaveBorder(element)) return;
   const base = element.border ?? DEFAULT_BORDER;
   const color = changes.color !== undefined ? normalizeHex(changes.color) : base.color;
@@ -125,7 +134,7 @@ export function setBorder(
 }
 
 export function removeBorder(elementId: string): void {
-  const element = findElement(elementId);
+  const element = findEditableElement(elementId);
   if (!element?.border) return;
   void useElementStore.getState().updateElement(elementId, { border: undefined });
 }

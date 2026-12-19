@@ -31,7 +31,6 @@ export interface Element {
   scale: number;
   locked: boolean;
   zIndex: number;
-  spanFrames?: string[];
   // Crop (normalized 0-1, relative to original image)
   cropX?: number;
   cropY?: number;
@@ -125,7 +124,8 @@ export interface ProjectSummary {
 }
 
 export interface Preferences {
-  theme: 'light' | 'dark';
+  // 'system' follows the OS appearance. Stored as a string by the backend.
+  theme: 'light' | 'dark' | 'system';
   sortBy: 'accessedAt' | 'createdAt' | 'name';
   // Stable preset key for the export resolution. Empty string falls back to
   // the app default ("instagram2x"). Not typed as a union so new presets
@@ -164,11 +164,6 @@ export interface Preferences {
   // means a blank start, and undoing the delete brings the default back.
   defaultTemplateByRatio: Record<string, string>;
 }
-
-export type SortOption = {
-  value: Preferences['sortBy'];
-  label: string;
-};
 
 export interface Tab {
   id: string;

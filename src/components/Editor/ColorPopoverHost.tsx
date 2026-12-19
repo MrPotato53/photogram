@@ -67,10 +67,12 @@ function BorderPopover({ elementId }: { elementId: string }) {
   const close = useColorPopoverStore((s) => s.close);
   useRecordColorOnClose(element?.border?.color);
 
+  // Deleted or locked while open: a locked element takes no edits.
+  const isEditable = !!element && !element.locked;
   useEffect(() => {
-    if (!element) close();
-  }, [element, close]);
-  if (!element) return null;
+    if (!isEditable) close();
+  }, [isEditable, close]);
+  if (!element || !isEditable) return null;
 
   const border = element.border ?? DEFAULT_BORDER;
 
@@ -98,7 +100,7 @@ function BorderPopover({ elementId }: { elementId: string }) {
             removeBorder(elementId);
             close();
           }}
-          className="w-full mt-3 px-2.5 py-1.5 text-xs rounded-md text-red-500 hover:bg-red-500/10 transition-colors"
+          className="w-full mt-3 px-2.5 py-1.5 text-xs rounded-md text-theme-danger hover:bg-theme-danger/10 transition-colors"
         >
           Remove Border
         </button>
@@ -131,7 +133,11 @@ function PopoverShell({ title, children }: { title: string; children: ReactNode 
       close();
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
+      if (e.key === 'Escape') {
+        // Claim the key so the canvas doesn't also deselect / cancel a crop.
+        e.preventDefault();
+        close();
+      }
     };
     document.addEventListener('mousedown', onMouseDown);
     document.addEventListener('keydown', onKeyDown);
@@ -146,7 +152,7 @@ function PopoverShell({ title, children }: { title: string; children: ReactNode 
       ref={ref}
       role="dialog"
       aria-label={title}
-      className="fixed z-50 w-60 p-3 bg-theme-bg-secondary border border-theme-border rounded-lg shadow-xl"
+      className="fixed z-50 w-60 p-3 bg-theme-bg-elevated border border-theme-border rounded-lg shadow-xl"
       style={{ left: anchor.x, top: anchor.y }}
     >
       <div className="text-xs font-medium text-theme-text mb-2.5">{title}</div>

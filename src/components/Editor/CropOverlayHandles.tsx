@@ -1,12 +1,8 @@
 import { Rect } from 'react-konva';
 import type Konva from 'konva';
+import type { Bounds } from '../../utils/coordinates';
 
-interface CropRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
+type CropRect = Bounds;
 
 interface CropOverlayHandlesProps {
   cropRect: CropRect;
@@ -16,9 +12,9 @@ interface CropOverlayHandlesProps {
   getHandlePosition: (edge: 'top' | 'bottom' | 'left' | 'right', rect: CropRect) => { x: number; y: number };
   getCornerPosition: (corner: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right', rect: CropRect) => { x: number; y: number };
   onEdgeDragStart: () => void;
-  onEdgeDrag: (edge: 'top' | 'bottom' | 'left' | 'right', e: Konva.KonvaEventObject<any>) => void;
+  onEdgeDrag: (edge: 'top' | 'bottom' | 'left' | 'right', e: Konva.KonvaEventObject<DragEvent>) => void;
   onEdgeDragEnd: () => void;
-  onCornerDrag: (corner: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right', e: Konva.KonvaEventObject<any>) => void;
+  onCornerDrag: (corner: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right', e: Konva.KonvaEventObject<DragEvent>) => void;
   onCornerDragEnd: () => void;
 }
 

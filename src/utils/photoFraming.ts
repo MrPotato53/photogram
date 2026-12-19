@@ -29,6 +29,58 @@ export function getCropWindow(
   };
 }
 
+/**
+ * ── Flip, the crop window and the straighten angle ───────────────────
+ * What is STORED is always in SOURCE space: `cropX` is measured from the
+ * source image's own left edge and `contentRotation` is the tilt applied to
+ * the unmirrored source, whatever the flips. Flipping then mirrors what the
+ * frame shows, in place: the same part of the photo stays visible, and a
+ * straightened horizon stays level (a mirror reverses the tilt it shows).
+ *
+ * Anything that lays the image out as a picture — the straightened renderer
+ * (which mirrors the WHOLE image about its centre) and the crop session
+ * (which shows the whole mirrored image behind the box) — works in DISPLAY
+ * space instead: the window measured on the mirrored image, the angle as the
+ * user sees it turn. `toDisplayCrop` / `toDisplayRotation` convert either way
+ * (each is its own inverse). Convert at those boundaries and nowhere else.
+ *
+ * Unflipped, the two spaces coincide; flat (unstraightened) flipped photos
+ * render exactly as before this was made explicit.
+ */
+export function toDisplayCrop(
+  crop: CropWindow,
+  flipX: boolean | undefined,
+  flipY: boolean | undefined
+): CropWindow {
+  return {
+    cropX: flipX ? 1 - crop.cropX - crop.cropWidth : crop.cropX,
+    cropY: flipY ? 1 - crop.cropY - crop.cropHeight : crop.cropY,
+    cropWidth: crop.cropWidth,
+    cropHeight: crop.cropHeight,
+  };
+}
+
+/**
+ * Stored straighten angle ↔ the angle the user sees. A single mirror
+ * reverses the visible tilt; flipping both axes is a 180° turn, which
+ * commutes with rotation and leaves it alone.
+ */
+export function toDisplayRotation(
+  degrees: number,
+  flipX: boolean | undefined,
+  flipY: boolean | undefined
+): number {
+  if (!degrees) return 0;
+  return !!flipX !== !!flipY ? -degrees : degrees;
+}
+
+/** The element's crop window as laid out on the (possibly mirrored) image. */
+export function getDisplayCropWindow(
+  element: Pick<Element, 'cropX' | 'cropY' | 'cropWidth' | 'cropHeight' | 'flipX' | 'flipY'>
+): CropWindow {
+  return toDisplayCrop(getCropWindow(element), element.flipX, element.flipY);
+}
+
 /** An untouched, full-frame crop window. */
 export const FULL_CROP: CropWindow = { cropX: 0, cropY: 0, cropWidth: 1, cropHeight: 1 };
 
@@ -130,7 +182,11 @@ export interface FrameCropOptions {
   mediaHeight: number;
   frameWidth: number;
   frameHeight: number;
-  /** Straighten angle travelling with the photo. Defaults to upright. */
+  /**
+   * Straighten angle travelling with the photo (stored, source-space — see
+   * toDisplayRotation). Defaults to upright. Flips need no input here: in
+   * source space the fit condition is the same whatever the flips.
+   */
   contentRotation?: number;
   /**
    * Existing crop to carry across. Omit for a fresh cover crop (replace,
@@ -166,4 +222,118 @@ export function cropForFrame({
     : coverCrop(mediaWidth, mediaHeight, frameWidth, frameHeight);
 
   return fitCropToRotation(frameWidth, frameHeight, shaped, contentRotation);
+}
+
+// ── Crop session space ──────────────────────────────────────────────────
+//
+// Crop mode edits the photo in the frame's OWN axes: canvas coordinates
+// rotated by −element.rotation about the canvas origin, with the window in
+// display space (see toDisplayCrop). There the frame is upright, so every
+// box/handle/clamp rule written for an unrotated frame is simply right, and
+// the overlay is drawn inside a Group rotated by element.rotation to put it
+// back on the canvas. At rotation 0 with no flips the session element IS the
+// element, so the common case is untouched.
+
+const DEG = Math.PI / 180;
+
+/** Rotate a point/vector about the origin by `degrees`. */
+export function rotateVector(x: number, y: number, degrees: number): { x: number; y: number } {
+  if (!degrees) return { x, y };
+  const cos = Math.cos(degrees * DEG);
+  const sin = Math.sin(degrees * DEG);
+  return { x: x * cos - y * sin, y: x * sin + y * cos };
+}
+
+/** Canvas point → crop-session point for a frame at `rotation`. */
+export function canvasToCropSession(p: { x: number; y: number }, rotation: number) {
+  return rotateVector(p.x, p.y, -rotation);
+}
+
+/** Crop-session point → canvas point for a frame at `rotation`. */
+export function cropSessionToCanvas(p: { x: number; y: number }, rotation: number) {
+  return rotateVector(p.x, p.y, rotation);
+}
+
+/** The element as the crop session sees it: upright, window in display space. */
+export function toCropSessionElement<T extends Element>(element: T): T {
+  const rotation = element.rotation ?? 0;
+  const p = canvasToCropSession(element, rotation);
+  return {
+    ...element,
+    x: p.x,
+    y: p.y,
+    rotation: 0,
+    contentRotation: toDisplayRotation(element.contentRotation ?? 0, element.flipX, element.flipY),
+    ...getDisplayCropWindow(element),
+  };
+}
+
+/** Frame geometry + stored crop/angle that a finished crop session commits. */
+export type CropSessionCommit = Pick<
+  Element,
+  'x' | 'y' | 'width' | 'height' | 'cropX' | 'cropY' | 'cropWidth' | 'cropHeight'
+> & { contentRotation: number };
+
+/**
+ * Turn the session's result (window normalized against the full display
+ * image, the box size and the display angle) into element fields: the frame lands exactly
+ * where the box was drawn, in the element's rotated axes, and the window is
+ * converted back to stored (source) space.
+ */
+export function commitCropSession(
+  element: Element,
+  result: CropWindow & { newWidth: number; newHeight: number; contentRotation: number }
+): CropSessionCommit {
+  const full = getFullImageRect(toCropSessionElement(element));
+  const origin = cropSessionToCanvas(
+    { x: full.x + result.cropX * full.width, y: full.y + result.cropY * full.height },
+    element.rotation ?? 0
+  );
+  const raw: CropSessionCommit = {
+    x: origin.x,
+    y: origin.y,
+    width: result.newWidth,
+    height: result.newHeight,
+    ...toDisplayCrop(result, element.flipX, element.flipY),
+    contentRotation: toDisplayRotation(result.contentRotation, element.flipX, element.flipY),
+  };
+  // The round trip through the frame's rotation leaves ~1e-13 of noise, so an
+  // untouched Apply on a rotated frame would still look like an edit (history
+  // entry, disk write). Anything within float noise of the current value IS
+  // the current value.
+  const current: CropSessionCommit = {
+    x: element.x,
+    y: element.y,
+    width: element.width,
+    height: element.height,
+    ...getCropWindow(element),
+    contentRotation: element.contentRotation ?? 0,
+  };
+  const keys = Object.keys(raw) as Array<keyof CropSessionCommit>;
+  return Object.fromEntries(
+    keys.map((k) => {
+      const next = raw[k] as number;
+      const now = current[k] as number;
+      return [k, Math.abs(next - now) <= COMMIT_EPSILON ? now : next];
+    })
+  ) as CropSessionCommit;
+}
+
+/** Below this, a committed crop value is float noise, not an edit. */
+const COMMIT_EPSILON = 1e-7;
+
+/** True when committing `commit` would leave `element` exactly as it is. */
+export function isCropCommitNoop(element: Element, commit: CropSessionCommit): boolean {
+  const crop = getCropWindow(element);
+  return (
+    commit.x === element.x &&
+    commit.y === element.y &&
+    commit.width === element.width &&
+    commit.height === element.height &&
+    commit.cropX === crop.cropX &&
+    commit.cropY === crop.cropY &&
+    commit.cropWidth === crop.cropWidth &&
+    commit.cropHeight === crop.cropHeight &&
+    commit.contentRotation === (element.contentRotation ?? 0)
+  );
 }

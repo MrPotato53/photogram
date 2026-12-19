@@ -37,6 +37,7 @@ const F = await bundle('src/utils/photoFraming.ts', 'framing.mjs');
 const A = await bundle('src/utils/cropAspect.ts', 'cropaspect.mjs');
 const G = await bundle('src/utils/elementGeometry.ts', 'elementgeom.mjs');
 const H = await bundle('src/utils/elementHitTest.ts', 'hittest.mjs');
+const K = await bundle('src/utils/konvaPhotoProps.ts', 'konvaphoto.mjs');
 
 // ── tiny assertion kit ───────────────────────────────────────────────
 let passed = 0;
@@ -1050,8 +1051,8 @@ check('flipping a crop ratio turns the box on its side, and back again', () => {
 /**
  * Where source point (sx, sy) (normalized) is drawn, modelled straight from
  * how the renderer places a photo: the frame covers local [0,w]×[0,h] rotated
- * about (x, y); the crop window fills it, reversed per flipped axis when flat;
- * when straightened the full image is mirrored about its own centre.
+ * about (x, y); the (source-space) crop window fills it, reversed per flipped
+ * axis — straightened or not, since flipping mirrors the view in place.
  */
 function drawnPoint(el, sx, sy) {
   const cx = el.cropX ?? 0;
@@ -1060,13 +1061,7 @@ function drawnPoint(el, sx, sy) {
   const ch = el.cropHeight ?? 1;
   const fullW = el.width / cw;
   const fullH = el.height / ch;
-  const flat = !el.contentRotation;
-  const along = (s, c, size, full, flip) =>
-    flip
-      ? flat
-        ? (c + size - s) * full
-        : (1 - s - c) * full
-      : (s - c) * full;
+  const along = (s, c, size, full, flip) => (flip ? (c + size - s) * full : (s - c) * full);
   const u = along(sx, cx, cw, fullW, el.flipX);
   const v = along(sy, cy, ch, fullH, el.flipY);
   const rad = (el.rotation * Math.PI) / 180;
@@ -1125,6 +1120,348 @@ check('scaling or rotating from the edit bar keeps the frame centred, flipped or
     const c = G.getElementCenter(el);
     near(c.x, mid(el).x, 1e-6, 'getElementCenter x disagrees with the renderer');
     near(c.y, mid(el).y, 1e-6, 'getElementCenter y disagrees with the renderer');
+  }
+});
+
+// ── Flip, straighten and the crop session (one meaning everywhere) ────
+//
+// These model the Konva node maths directly: a node maps local point p to
+// parent point  pos + R(rotation)·S(scale)·(p − offset). Inverting it tells
+// us which source pixel (normalized) the renderer puts at a canvas point, so
+// "same visible region" is checked pixel-for-pixel, not by comparing numbers
+// that are supposed to mean the same thing.
+
+const DEG = Math.PI / 180;
+const rot = (x, y, deg) => {
+  const c = Math.cos(deg * DEG);
+  const s = Math.sin(deg * DEG);
+  return { x: x * c - y * s, y: x * s + y * c };
+};
+
+/** Parent-space point → node-local point for a Konva node's attrs. */
+function invertNode(n, P) {
+  const d = rot(P.x - n.x, P.y - n.y, -(n.rotation ?? 0));
+  return { x: (n.offsetX ?? 0) + d.x / (n.scaleX ?? 1), y: (n.offsetY ?? 0) + d.y / (n.scaleY ?? 1) };
+}
+
+const NAT_W = 3000;
+const NAT_H = 2000;
+
+/** Normalized source point the canvas renderer draws at canvas point P. */
+function sourceAtCanvas(el, P) {
+  const plan = K.planPhotoDraw(el, NAT_W, NAT_H);
+  if (plan.kind === 'flat') {
+    const p = invertNode(plan.image, P);
+    const crop = plan.image.crop ?? { x: 0, y: 0, width: NAT_W, height: NAT_H };
+    return {
+      x: (crop.x + (p.x / plan.image.width) * crop.width) / NAT_W,
+      y: (crop.y + (p.y / plan.image.height) * crop.height) / NAT_H,
+    };
+  }
+  const q = invertNode({ ...plan.clip, scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0 }, P);
+  const p = invertNode(plan.image, q);
+  return { x: p.x / plan.image.width, y: p.y / plan.image.height };
+}
+
+/** Canvas point of frame-local (u, v). */
+const frameToCanvas = (el, u, v) => {
+  const d = rot(u, v, el.rotation ?? 0);
+  return { x: el.x + d.x, y: el.y + d.y };
+};
+
+/**
+ * Attrs of the crop-mode image node: the renderer's base plan, or — when
+ * straightened — what CropOverlay's preview effect sets (pivot at the full
+ * image's centre for the session's base window, carried to the canvas).
+ */
+function cropModeNode(el, displayDeg) {
+  if (!displayDeg) return K.planCropModeImage(el);
+  const s = F.toCropSessionElement(el);
+  const full = F.getFullImageRect(s);
+  const scale = R.contentRenderScale(full.width, full.height, s.width, s.height, displayDeg);
+  const pivot = R.contentPivotDisplay(s.x, s.y, 0, full.width, full.height, s.cropX * full.width, s.cropY * full.height);
+  const pc = F.cropSessionToCanvas(pivot, el.rotation ?? 0);
+  return {
+    x: pc.x,
+    y: pc.y,
+    rotation: (el.rotation ?? 0) + displayDeg,
+    scaleX: scale * (el.flipX ? -1 : 1),
+    scaleY: scale * (el.flipY ? -1 : 1),
+    offsetX: full.width / 2,
+    offsetY: full.height / 2,
+    width: full.width,
+    height: full.height,
+  };
+}
+
+/** Normalized source the crop-mode node shows at canvas point P. */
+function cropModeSourceAt(el, displayDeg, P) {
+  const n = cropModeNode(el, displayDeg);
+  const p = invertNode(n, P);
+  return { x: p.x / n.width, y: p.y / n.height };
+}
+
+/** A random photo element whose stored crop is valid for its angle. */
+function randomPhoto(i, opts = {}) {
+  const cw = 0.25 + rand() * 0.6;
+  const ch = 0.25 + rand() * 0.6;
+  const width = 150 + rand() * 600;
+  const height = 150 + rand() * 600;
+  const contentRotation = opts.contentRotation ?? (i % 2 ? ANGLES[i % ANGLES.length] : 0);
+  const crop = R.fitCropToRotation(
+    width,
+    height,
+    { cropX: rand() * (1 - cw), cropY: rand() * (1 - ch), cropWidth: cw, cropHeight: ch },
+    contentRotation
+  );
+  return {
+    id: `p${i}`,
+    type: 'photo',
+    x: rand() * 2000 - 300,
+    y: rand() * 900 - 100,
+    width,
+    height,
+    rotation: opts.rotation ?? ANGLES[(i * 7) % ANGLES.length],
+    zIndex: 0,
+    ...crop,
+    flipX: opts.flipX ?? rand() < 0.5,
+    flipY: opts.flipY ?? rand() < 0.5,
+    contentRotation,
+  };
+}
+
+const SAMPLES = [[0, 0], [1, 0], [1, 1], [0, 1], [0.5, 0.5], [0.2, 0.7]];
+
+check('flipping mirrors what the frame shows in place, straightened or not', () => {
+  for (let i = 0; i < 600; i++) {
+    const el = randomPhoto(i, { flipX: false, flipY: false });
+    for (const [fx, fy] of [[true, false], [false, true], [true, true]]) {
+      const flipped = { ...el, flipX: fx, flipY: fy };
+      for (const [a, b] of SAMPLES) {
+        const u = a * el.width;
+        const v = b * el.height;
+        const mirroredU = fx ? el.width - u : u;
+        const mirroredV = fy ? el.height - v : v;
+        const want = sourceAtCanvas(el, frameToCanvas(el, mirroredU, mirroredV));
+        const got = sourceAtCanvas(flipped, frameToCanvas(flipped, u, v));
+        const tag = `(θ ${el.contentRotation}, flip ${fx}/${fy})`;
+        near(got.x, want.x, 1e-9, `source x differs ${tag}`);
+        near(got.y, want.y, 1e-9, `source y differs ${tag}`);
+      }
+    }
+  }
+});
+
+check('straightening a flipped, off-centre crop by a hair does not jump the framing', () => {
+  for (let i = 0; i < 400; i++) {
+    const el = randomPhoto(i, { contentRotation: 0, flipX: i % 2 === 0, flipY: i % 3 === 0 });
+    const tilted = { ...el, contentRotation: 1e-7 };
+    for (const [a, b] of SAMPLES) {
+      const P = frameToCanvas(el, a * el.width, b * el.height);
+      const flat = sourceAtCanvas(el, P);
+      const rotd = sourceAtCanvas(tilted, P);
+      near(rotd.x, flat.x, 1e-6, 'source x jumped');
+      near(rotd.y, flat.y, 1e-6, 'source y jumped');
+    }
+  }
+});
+
+check('entering crop mode shows exactly the pixels the canvas shows (any rotation/flip/straighten)', () => {
+  for (let i = 0; i < 600; i++) {
+    const el = randomPhoto(i);
+    const displayDeg = F.toDisplayRotation(el.contentRotation, el.flipX, el.flipY);
+    // The crop box opens on the frame: session window = display window.
+    const s = F.toCropSessionElement(el);
+    const full = F.getFullImageRect(s);
+    near(full.x + s.cropX * full.width, s.x, 1e-9, 'box x is not on the frame');
+    near(full.y + s.cropY * full.height, s.y, 1e-9, 'box y is not on the frame');
+    for (const [a, b] of SAMPLES) {
+      const boxPoint = F.cropSessionToCanvas({ x: s.x + a * el.width, y: s.y + b * el.height }, el.rotation);
+      const framePoint = frameToCanvas(el, a * el.width, b * el.height);
+      near(boxPoint.x, framePoint.x, 1e-9, 'box corner not on frame corner (x)');
+      near(boxPoint.y, framePoint.y, 1e-9, 'box corner not on frame corner (y)');
+      const want = sourceAtCanvas(el, framePoint);
+      const got = cropModeSourceAt(el, displayDeg, framePoint);
+      const tag = `(rot ${el.rotation}, θ ${el.contentRotation}, flip ${el.flipX}/${el.flipY})`;
+      near(got.x, want.x, 1e-9, `crop mode shows other source x ${tag}`);
+      near(got.y, want.y, 1e-9, `crop mode shows other source y ${tag}`);
+    }
+  }
+});
+
+check('Apply without changes is a no-op, flipped/straightened/rotated', () => {
+  for (let i = 0; i < 600; i++) {
+    const el = randomPhoto(i);
+    const s = F.toCropSessionElement(el);
+    const commit = F.commitCropSession(el, {
+      cropX: s.cropX,
+      cropY: s.cropY,
+      cropWidth: s.cropWidth,
+      cropHeight: s.cropHeight,
+      newWidth: el.width,
+      newHeight: el.height,
+      contentRotation: s.contentRotation,
+    });
+    for (const k of ['x', 'y', 'width', 'height', 'cropX', 'cropY', 'cropWidth', 'cropHeight', 'contentRotation']) {
+      near(commit[k], el[k], 1e-9, `${k} changed on a no-op Apply`);
+    }
+  }
+});
+
+check('Apply on a canvas-rotated frame puts the frame where the box was, showing the box pixels', () => {
+  // The audit's case: 90° frame, 200×100 at (500,100), crop to its right half.
+  const el = { id: 'r', type: 'photo', x: 500, y: 100, width: 200, height: 100, rotation: 90, zIndex: 0, cropX: 0, cropY: 0, cropWidth: 1, cropHeight: 1, flipX: false, flipY: false, contentRotation: 0 };
+  const c = F.commitCropSession(el, { cropX: 0.5, cropY: 0, cropWidth: 0.5, cropHeight: 1, newWidth: 100, newHeight: 100, contentRotation: 0 });
+  near(c.x, 500, 1e-9, 'frame x');
+  near(c.y, 200, 1e-9, 'frame y (content was at (500,200))');
+
+  for (let i = 0; i < 600; i++) {
+    const base = randomPhoto(i);
+    const displayDeg = F.toDisplayRotation(base.contentRotation, base.flipX, base.flipY);
+    const s = F.toCropSessionElement(base);
+    const full = F.getFullImageRect(s);
+    // A smaller box somewhere inside the current one (valid at any angle:
+    // a sub-rect of a window inside the rotated image is inside it too).
+    const w = base.width * (0.3 + rand() * 0.6);
+    const h = base.height * (0.3 + rand() * 0.6);
+    const box = {
+      x: s.x - full.x + rand() * (base.width - w),
+      y: s.y - full.y + rand() * (base.height - h),
+      width: w,
+      height: h,
+    };
+    const commit = F.commitCropSession(base, {
+      cropX: box.x / full.width,
+      cropY: box.y / full.height,
+      cropWidth: box.width / full.width,
+      cropHeight: box.height / full.height,
+      newWidth: w,
+      newHeight: h,
+      contentRotation: displayDeg,
+    });
+    const after = { ...base, ...commit };
+    for (const [a, b] of SAMPLES) {
+      const boxCanvas = F.cropSessionToCanvas({ x: full.x + box.x + a * w, y: full.y + box.y + b * h }, base.rotation);
+      const frameCanvas = frameToCanvas(after, a * w, b * h);
+      near(frameCanvas.x, boxCanvas.x, 1e-6, `frame corner off the box (x, rot ${base.rotation})`);
+      near(frameCanvas.y, boxCanvas.y, 1e-6, `frame corner off the box (y, rot ${base.rotation})`);
+      const want = cropModeSourceAt(base, displayDeg, boxCanvas);
+      const got = sourceAtCanvas(after, frameCanvas);
+      const tag = `(rot ${base.rotation}, θ ${base.contentRotation}, flip ${base.flipX}/${base.flipY})`;
+      near(got.x, want.x, 1e-9, `applied photo shows other source x ${tag}`);
+      near(got.y, want.y, 1e-9, `applied photo shows other source y ${tag}`);
+    }
+  }
+});
+
+check('the straighten fit is flip-independent in stored (source) space', () => {
+  for (let i = 0; i < 500; i++) {
+    const el = randomPhoto(i, { contentRotation: ANGLES[i % ANGLES.length] || 23 });
+    const full = F.getFullImageRect(el);
+    const ok0 = R.isWindowInsideRotatedImage(full.width, full.height, el.contentRotation, {
+      x: el.cropX * full.width, y: el.cropY * full.height, width: el.width, height: el.height,
+    }, 1e-6);
+    ok(ok0, 'fixture not valid');
+    for (const [fx, fy] of [[true, false], [false, true], [true, true]]) {
+      const d = F.getDisplayCropWindow({ ...el, flipX: fx, flipY: fy });
+      const deg = F.toDisplayRotation(el.contentRotation, fx, fy);
+      ok(
+        R.isWindowInsideRotatedImage(full.width, full.height, deg, {
+          x: d.cropX * full.width, y: d.cropY * full.height, width: el.width, height: el.height,
+        }, 1e-6),
+        `valid stored crop is invalid on screen once flipped ${fx}/${fy}`
+      );
+    }
+  }
+});
+
+check('Apply with no edits on a 90°/45°/odd-rotated frame is an EXACT no-op', () => {
+  for (const rotation of [90, 45, -37, 135, 179, 30]) {
+    for (let i = 0; i < 200; i++) {
+      const el = randomPhoto(i, { rotation });
+      const s = F.toCropSessionElement(el);
+      const commit = F.commitCropSession(el, {
+        cropX: s.cropX,
+        cropY: s.cropY,
+        cropWidth: s.cropWidth,
+        cropHeight: s.cropHeight,
+        newWidth: el.width,
+        newHeight: el.height,
+        contentRotation: s.contentRotation,
+      });
+      ok(F.isCropCommitNoop(el, commit), `untouched Apply drifted at ${rotation}°: ${JSON.stringify(commit)}`);
+    }
+  }
+});
+
+// ── Crop handles on a straightened image ──────────────────────────────
+
+check('at 90° a handle can widen the box over the whole rotated image', () => {
+  // Portrait 900×1600 on its side spans x ∈ [-350, 1250], y ∈ [350, 1250].
+  const from = { x: 300, y: 700, width: 300, height: 100 };
+  const toRight = R.limitRectToRotatedImage(900, 1600, 90, from, { ...from, width: 5000 });
+  near(toRight.x + toRight.width, 1250, 1e-6, 'right edge stops at the rotated image edge');
+  near(toRight.x, 300, 0, 'left edge moved during a right-edge drag');
+  const toLeft = R.limitRectToRotatedImage(900, 1600, 90, from, { ...from, x: -5000, width: 5600 });
+  near(toLeft.x, -350, 1e-6, 'left edge stops at the rotated image edge');
+  near(toLeft.x + toLeft.width, 600, 1e-9, 'right edge moved during a left-edge drag');
+  const b = R.rotatedImageBounds(900, 1600, 90);
+  near(b.minX, -350, 1e-9, 'bounds minX');
+  near(b.maxX, 1250, 1e-9, 'bounds maxX');
+});
+
+check('a straightened handle drag stops exactly at the tilted edge and keeps the other edges', () => {
+  for (let i = 0; i < 1500; i++) {
+    const W = 300 + rand() * 1500;
+    const H = 300 + rand() * 1500;
+    const deg = ANGLES[i % ANGLES.length] || 7;
+    // A valid starting window.
+    const fw = 40 + rand() * 0.3 * Math.min(W, H);
+    const fh = 40 + rand() * 0.3 * Math.min(W, H);
+    const from = R.clampWindowToRotatedImage(W, H, deg, { x: W / 2 - fw / 2, y: H / 2 - fh / 2, width: fw, height: fh });
+    if (!R.isWindowInsideRotatedImage(W, H, deg, from)) continue;
+    const edge = i % 4;
+    const far = 3 * Math.max(W, H);
+    const to =
+      edge === 0 ? { ...from, x: from.x - far, width: from.width + far }
+      : edge === 1 ? { ...from, width: from.width + far }
+      : edge === 2 ? { ...from, y: from.y - far, height: from.height + far }
+      : { ...from, height: from.height + far };
+    const got = R.limitRectToRotatedImage(W, H, deg, from, to);
+    ok(R.isWindowInsideRotatedImage(W, H, deg, got), 'result outside the rotated image');
+    const right = (r) => r.x + r.width;
+    const bottom = (r) => r.y + r.height;
+    if (edge !== 0) near(got.x, from.x, 1e-9, 'left edge moved');
+    if (edge !== 1) near(right(got), right(from), 1e-9, 'right edge moved');
+    if (edge !== 2) near(got.y, from.y, 1e-9, 'top edge moved');
+    if (edge !== 3) near(bottom(got), bottom(from), 1e-9, 'bottom edge moved');
+    // Maximal: nudging the dragged edge 0.01px further leaves the image.
+    const nudge = 0.01;
+    const further =
+      edge === 0 ? { ...got, x: got.x - nudge, width: got.width + nudge }
+      : edge === 1 ? { ...got, width: got.width + nudge }
+      : edge === 2 ? { ...got, y: got.y - nudge, height: got.height + nudge }
+      : { ...got, height: got.height + nudge };
+    ok(!R.isWindowInsideRotatedImage(W, H, deg, further, 0), `edge stopped short of the tilted edge (θ ${deg})`);
+  }
+});
+
+check('an aspect-locked straightened corner drag keeps its ratio and its anchor corner', () => {
+  for (let i = 0; i < 800; i++) {
+    const W = 300 + rand() * 1500;
+    const H = 300 + rand() * 1500;
+    const deg = ANGLES[i % ANGLES.length] || 11;
+    const fw = 40 + rand() * 100;
+    const ratio = 0.5 + rand() * 1.5;
+    const from = R.clampWindowToRotatedImage(W, H, deg, { x: W / 2 - fw / 2, y: H / 2, width: fw, height: fw / ratio });
+    if (!R.isWindowInsideRotatedImage(W, H, deg, from)) continue;
+    const grow = 5 * Math.max(W, H);
+    const to = { x: from.x, y: from.y, width: from.width + grow, height: (from.width + grow) / ratio };
+    const got = R.limitRectToRotatedImage(W, H, deg, from, to, true);
+    ok(R.isWindowInsideRotatedImage(W, H, deg, got), 'locked result outside');
+    near(got.width / got.height, ratio, 1e-6, 'ratio drifted');
+    near(got.x, from.x, 1e-9, 'anchor x moved');
+    near(got.y, from.y, 1e-9, 'anchor y moved');
   }
 });
 

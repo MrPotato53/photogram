@@ -1,5 +1,5 @@
 import type { Element } from '../types';
-import { getCropWindow } from './photoFraming';
+import { getCropWindow, toDisplayCrop } from './photoFraming';
 
 /**
  * Where an element sits on the canvas, independent of how it is drawn.
@@ -58,10 +58,10 @@ export function transformAboutCenter(
  * it is: the frame grows outward and only the hidden parts come back.
  *
  * The image's left edge, in the frame's local axes, is where the source's
- * left edge lands. A flat (un-straightened) mirrored photo shows its crop
- * window reversed, so the hidden strip on the RIGHT of the source sits on the
- * left of the frame. A straightened photo mirrors the full image about its
- * own centre instead (see konvaPhotoProps), which keeps the unflipped offset.
+ * left edge lands. A mirrored photo shows its crop window reversed, so the
+ * hidden strip on the RIGHT of the source sits on the left of the frame —
+ * straightened or not (the stored window is always source space; see
+ * toDisplayCrop in photoFraming).
  */
 export function getUncroppedFrame(
   el: Placement & Pick<Element, 'cropX' | 'cropY' | 'cropWidth' | 'cropHeight' | 'flipX' | 'flipY' | 'contentRotation'>
@@ -69,9 +69,9 @@ export function getUncroppedFrame(
   const crop = getCropWindow(el);
   const width = el.width / crop.cropWidth;
   const height = el.height / crop.cropHeight;
-  const mirrorsWindow = !el.contentRotation;
-  const hiddenLeft = el.flipX && mirrorsWindow ? 1 - crop.cropX - crop.cropWidth : crop.cropX;
-  const hiddenTop = el.flipY && mirrorsWindow ? 1 - crop.cropY - crop.cropHeight : crop.cropY;
+  const shown = toDisplayCrop(crop, el.flipX, el.flipY);
+  const hiddenLeft = shown.cropX;
+  const hiddenTop = shown.cropY;
   const offset = rotate(-hiddenLeft * width, -hiddenTop * height, el.rotation ?? 0);
   return { x: el.x + offset.x, y: el.y + offset.y, width, height };
 }

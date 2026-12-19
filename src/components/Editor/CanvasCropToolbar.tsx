@@ -1,6 +1,19 @@
 import { useRef } from 'react';
 import { useGestureStore } from '../../stores/gestureStore';
 import { CONTENT_ROTATION_MAX, clampContentRotation } from '../../utils/contentRotation';
+import { formatKeystroke } from '../../utils/keyboardShortcuts/keystroke';
+
+const CANCEL_TITLE = `Cancel crop (${formatKeystroke('escape')})`;
+const APPLY_TITLE = `Apply crop (${formatKeystroke('enter')})`;
+
+/**
+ * Enter in a toolbar number field should commit the field, not apply the
+ * crop: CropOverlay's Enter listener is on window (bubble), so stopping the
+ * event at the input keeps it from getting there.
+ */
+function stopEnterReachingCropOverlay(e: React.KeyboardEvent<HTMLInputElement>) {
+  if (e.key === 'Enter') e.stopPropagation();
+}
 
 interface CanvasCropToolbarProps {
   cropAspectRatio: number | null;
@@ -117,8 +130,8 @@ export function CanvasCropToolbar({
     // so the rotation dial paints above the slide tabs. At the toolbar's old
     // z-10 the Stage covered it and swallowed every click on these buttons —
     // the Stage covers this strip too (it spans the whole visible window).
-    <div className="absolute top-12 left-1/2 -translate-x-1/2 flex items-center gap-1 px-2 py-1 bg-gray-900/90 backdrop-blur-sm rounded-lg shadow-lg z-50">
-      <span className="text-xs text-gray-400 mr-1">Ratio:</span>
+    <div className="absolute top-12 left-1/2 -translate-x-1/2 flex items-center gap-1 px-2 py-1 bg-hud-bg/90 backdrop-blur-sm rounded-lg shadow-lg z-50">
+      <span className="text-xs text-hud-text-muted mr-1">Ratio:</span>
       {[
         { label: 'Free', ratio: null },
         { label: 'Original', ratio: croppingFullBounds.width / croppingFullBounds.height },
@@ -133,7 +146,7 @@ export function CanvasCropToolbar({
             key={preset.label}
             onClick={() => onRatioChange(preset.ratio)}
             className={`px-1.5 py-0.5 text-xs rounded transition-colors ${
-              isSelected ? 'bg-blue-500 text-white' : 'text-gray-300 hover:bg-gray-700'
+              isSelected ? 'bg-theme-accent text-theme-on-accent' : 'text-hud-text hover:bg-hud-hover'
             }`}
           >
             {preset.label}
@@ -144,7 +157,7 @@ export function CanvasCropToolbar({
       <button
         onClick={onCustomRatioToggle}
         className={`px-1.5 py-0.5 text-xs rounded transition-colors ${
-          showCustomRatio ? 'bg-blue-500 text-white' : 'text-gray-300 hover:bg-gray-700'
+          showCustomRatio ? 'bg-theme-accent text-theme-on-accent' : 'text-hud-text hover:bg-hud-hover'
         }`}
       >
         Custom
@@ -157,24 +170,26 @@ export function CanvasCropToolbar({
             step="0.1"
             value={customRatioWidth}
             onChange={(e) => onCustomWidthChange(e.target.value)}
-            className="w-10 px-1 py-0.5 text-xs bg-gray-700 text-white rounded border border-gray-600 focus:border-blue-500 focus:outline-none"
+            onKeyDown={stopEnterReachingCropOverlay}
+            className="w-10 px-1 py-0.5 text-xs bg-hud-hover text-hud-text rounded border border-hud-active focus:border-theme-accent focus:outline-none"
           />
-          <span className="text-xs text-gray-400">:</span>
+          <span className="text-xs text-hud-text-muted">:</span>
           <input
             type="number"
             min="0.1"
             step="0.1"
             value={customRatioHeight}
             onChange={(e) => onCustomHeightChange(e.target.value)}
-            className="w-10 px-1 py-0.5 text-xs bg-gray-700 text-white rounded border border-gray-600 focus:border-blue-500 focus:outline-none"
+            onKeyDown={stopEnterReachingCropOverlay}
+            className="w-10 px-1 py-0.5 text-xs bg-hud-hover text-hud-text rounded border border-hud-active focus:border-theme-accent focus:outline-none"
           />
         </div>
       )}
-      <div className="w-px h-3 bg-gray-600 mx-1" />
+      <div className="w-px h-3 bg-hud-border mx-1" />
       {/* Straighten — rotates the image content inside the (stationary)
           crop frame. The wheel has no ends: drag as far as you like in
           either direction and the angle wraps. */}
-      <span className="text-xs text-gray-400">Straighten:</span>
+      <span className="text-xs text-hud-text-muted">Straighten:</span>
       <div
         role="slider"
         aria-label="Straighten"
@@ -216,11 +231,11 @@ export function CanvasCropToolbar({
           className="absolute inset-0 pointer-events-none"
           style={{
             background:
-              'linear-gradient(90deg, rgba(17,24,39,1) 0%, rgba(17,24,39,0) 30%, rgba(17,24,39,0) 70%, rgba(17,24,39,1) 100%)',
+              'linear-gradient(90deg, rgb(var(--c-hud-bg)) 0%, rgb(var(--c-hud-bg) / 0) 30%, rgb(var(--c-hud-bg) / 0) 70%, rgb(var(--c-hud-bg)) 100%)',
           }}
         />
         {/* Fixed centre marker — the angle it points at is the current one. */}
-        <div className="absolute left-1/2 top-0 bottom-0 w-px -translate-x-1/2 bg-blue-500/70 pointer-events-none" />
+        <div className="absolute left-1/2 top-0 bottom-0 w-px -translate-x-1/2 bg-theme-accent/70 pointer-events-none" />
       </div>
       <input
         type="number"
@@ -232,26 +247,29 @@ export function CanvasCropToolbar({
           const v = parseFloat(e.target.value);
           onContentRotationChange(Number.isNaN(v) ? 0 : clampContentRotation(v));
         }}
-        className="w-12 px-1 py-0.5 text-xs bg-gray-700 text-white rounded border border-gray-600 focus:border-blue-500 focus:outline-none"
+        onKeyDown={stopEnterReachingCropOverlay}
+        className="w-12 px-1 py-0.5 text-xs bg-hud-hover text-hud-text rounded border border-hud-active focus:border-theme-accent focus:outline-none"
       />
-      <span className="text-xs text-gray-400">°</span>
-      <div className="w-px h-3 bg-gray-600 mx-1" />
+      <span className="text-xs text-hud-text-muted">°</span>
+      <div className="w-px h-3 bg-hud-border mx-1" />
       <button
         onClick={onReset}
-        className="px-1.5 py-0.5 text-xs text-gray-300 hover:bg-gray-700 rounded"
+        className="px-1.5 py-0.5 text-xs text-hud-text hover:bg-hud-hover rounded"
       >
         Reset
       </button>
-      <div className="w-px h-3 bg-gray-600 mx-1" />
+      <div className="w-px h-3 bg-hud-border mx-1" />
       <button
         onClick={onCancel}
-        className="px-1.5 py-0.5 text-xs text-gray-300 hover:bg-gray-700 rounded"
+        title={CANCEL_TITLE}
+        className="px-1.5 py-0.5 text-xs text-hud-text hover:bg-hud-hover rounded"
       >
         Cancel
       </button>
       <button
         onClick={onApply}
-        className="px-1.5 py-0.5 text-xs bg-blue-500 text-white rounded hover:bg-blue-600"
+        title={APPLY_TITLE}
+        className="px-1.5 py-0.5 text-xs bg-theme-accent text-theme-on-accent rounded hover:bg-theme-accent-hover"
       >
         Apply
       </button>

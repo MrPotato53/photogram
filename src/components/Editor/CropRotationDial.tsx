@@ -82,13 +82,15 @@ export function CropRotationDial({
     }
     lastDownAtRef.current = now;
 
-    const stage = anchorRef.current?.getStage();
-    const layer = anchorRef.current?.getLayer();
-    if (!stage || !layer) return;
+    const anchor = anchorRef.current;
+    const stage = anchor?.getStage();
+    if (!anchor || !stage) return;
 
     // Crop-rect center in client coordinates — the pivot the cursor orbits.
+    // The anchor's absolute transform (not the layer's) so a crop session
+    // drawn in a rotated frame's axes maps its centre correctly.
     const containerRect = stage.container().getBoundingClientRect();
-    const centerStage = layer.getAbsoluteTransform().point({ x: centerX, y: centerY });
+    const centerStage = anchor.getAbsoluteTransform().point({ x: centerX, y: centerY });
     const cx = containerRect.left + centerStage.x;
     const cy = containerRect.top + centerStage.y;
 
@@ -174,7 +176,13 @@ export function CropRotationDial({
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', finish);
     window.addEventListener('pointercancel', finish);
-    cleanupRef.current = finish;
+    // Unmount mid-drag (crop mode exited): drop the gesture WITHOUT
+    // committing — the session it belonged to is gone, so publishing an angle
+    // or pushing a history entry would leak into the next one.
+    cleanupRef.current = () => {
+      teardown();
+      useGestureStore.getState().endGesture(GESTURE_ID);
+    };
     useGestureStore.getState().beginGesture({ id: GESTURE_ID, cancel: abort });
   };
 

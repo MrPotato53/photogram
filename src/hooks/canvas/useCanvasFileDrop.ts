@@ -8,6 +8,8 @@ import { useSlideStore } from '../../stores/slideStore';
 import { useElementStore } from '../../stores/elementStore';
 import { useMediaStore } from '../../stores/mediaStore';
 import { isPointerOverMediaPool, toCssPoint } from '../../utils/dropZones';
+import { CANVAS_SIDE_MARGIN } from '../../constants/canvasLayout';
+import { nextZIndex } from '../../utils/zIndex';
 
 interface UseCanvasFileDropOptions {
   stageContainerRef: React.RefObject<HTMLDivElement>;
@@ -102,7 +104,7 @@ export function useCanvasFileDrop({
           if (imagePaths.length > 0) {
             // Get drop position relative to stage
             const stageRect = stageContainerRef.current.getBoundingClientRect();
-            const dropX = (position?.x ?? 0) - stageRect.left - 24; // 24 is paddingLeft
+            const dropX = (position?.x ?? 0) - stageRect.left - CANVAS_SIDE_MARGIN;
             const dropY = (position?.y ?? 0) - stageRect.top;
 
             // Check if drop is within canvas bounds
@@ -131,9 +133,7 @@ export function useCanvasFileDrop({
               const newMediaItems = updatedProject.mediaPool.filter((m: MediaItem) => !existingMediaIds.has(m.id));
 
               // Create elements for each new media item
-              const maxZIndex = updatedProject.elements.length > 0
-                ? Math.max(...updatedProject.elements.map((e: Element) => e.zIndex)) + 1
-                : 0;
+              const maxZIndex = nextZIndex(updatedProject.elements);
 
               for (let i = 0; i < newMediaItems.length; i++) {
                 const media = newMediaItems[i];

@@ -32,7 +32,7 @@ export function isDropTarget(element: Element): boolean {
 }
 
 export interface HitTestOptions {
-  /** Which elements are eligible. */
+  /** Which elements are eligible (locked elements never are). */
   match: (element: Element) => boolean;
   /** Skip this element — normally the one being dragged. */
   excludeId?: string;
@@ -57,6 +57,8 @@ export function findTopmostElementAt(
   // the whole element list on every mousemove during a drag.
   for (const element of elements) {
     if (excludeId && element.id === excludeId) continue;
+    // Locked elements never take a drop (fill, replace, swap partner).
+    if (element.locked) continue;
     if (best && element.zIndex <= best.zIndex) continue;
     if (!match(element)) continue;
     if (

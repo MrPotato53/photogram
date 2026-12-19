@@ -251,6 +251,101 @@ export function clampWindowToRotatedImage(
   };
 }
 
+/**
+ * Axis-aligned bounds of the image rect [0,W]×[0,H] rotated by `degrees`
+ * about its centre, in the image's own frame. A necessary (not sufficient)
+ * containment bound for a window — handles pre-clamp against it and then
+ * settle the exact limit with `limitRectToRotatedImage`. At 0° it is exactly
+ * [0,W]×[0,H], so the unrotated handle maths is unchanged.
+ */
+export function rotatedImageBounds(
+  fullWidth: number,
+  fullHeight: number,
+  degrees: number
+): { minX: number; minY: number; maxX: number; maxY: number } {
+  const { hx, hy } = rotatedWindowExtents(fullWidth, fullHeight, degrees);
+  const cx = fullWidth / 2;
+  const cy = fullHeight / 2;
+  if (!degrees) return { minX: 0, minY: 0, maxX: fullWidth, maxY: fullHeight };
+  return { minX: cx - hx, minY: cy - hy, maxX: cx + hx, maxY: cy + hy };
+}
+
+const LIMIT_ITERATIONS = 40;
+
+/** Rect with each edge linearly interpolated from `a` (t=0) to `b` (t=1). */
+function lerpRect(a: Rect, b: Rect, t: number): Rect {
+  const left = a.x + (b.x - a.x) * t;
+  const top = a.y + (b.y - a.y) * t;
+  const right = a.x + a.width + (b.x + b.width - a.x - a.width) * t;
+  const bottom = a.y + a.height + (b.y + b.height - a.y - a.height) * t;
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+/** Largest t ∈ [0,1] with lerp(from, to, t) inside the rotated image. */
+function furthestInside(
+  fullWidth: number,
+  fullHeight: number,
+  degrees: number,
+  from: Rect,
+  to: Rect
+): Rect {
+  if (isWindowInsideRotatedImage(fullWidth, fullHeight, degrees, to)) return to;
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < LIMIT_ITERATIONS; i++) {
+    const mid = (lo + hi) / 2;
+    if (isWindowInsideRotatedImage(fullWidth, fullHeight, degrees, lerpRect(from, to, mid))) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return lerpRect(from, to, lo);
+}
+
+/**
+ * Resize a crop window toward `to` (a handle drag's wish) as far as the
+ * rotated image allows, starting from the valid window `from`. Unlike
+ * `clampWindowToRotatedImage` — which keeps the size and slides the window —
+ * this keeps the edges the user is NOT dragging exactly where they are and
+ * stops the dragged ones at the image's tilted edge, which is what a handle
+ * should feel like.
+ *
+ * Edges move together along a straight path, so an aspect-locked drag stays
+ * locked. A free drag (`preserveAspect` false) then lets each still-unsatisfied
+ * edge continue on its own, so a corner slides along the tilted edge instead
+ * of sticking where its first edge touched.
+ */
+export function limitRectToRotatedImage(
+  fullWidth: number,
+  fullHeight: number,
+  degrees: number,
+  from: Rect,
+  to: Rect,
+  preserveAspect = false
+): Rect {
+  if (!isWindowInsideRotatedImage(fullWidth, fullHeight, degrees, from)) {
+    // No valid starting point to walk from; fall back to the position clamp.
+    return clampWindowToRotatedImage(fullWidth, fullHeight, degrees, to);
+  }
+  let best = furthestInside(fullWidth, fullHeight, degrees, from, to);
+  if (preserveAspect) return best;
+
+  // Free mode: give each edge the rest of its travel independently.
+  const edges: Array<(r: Rect) => Rect> = [
+    (r) => ({ ...r, x: to.x, width: r.x + r.width - to.x }),
+    (r) => ({ ...r, y: to.y, height: r.y + r.height - to.y }),
+    (r) => ({ ...r, width: to.x + to.width - r.x }),
+    (r) => ({ ...r, height: to.y + to.height - r.y }),
+  ];
+  for (const moveEdge of edges) {
+    const target = moveEdge(best);
+    if (target.width <= 0 || target.height <= 0) continue;
+    best = furthestInside(fullWidth, fullHeight, degrees, best, target);
+  }
+  return best;
+}
+
 export interface CropWindow {
   cropX: number;
   cropY: number;
