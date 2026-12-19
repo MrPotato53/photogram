@@ -969,3 +969,19 @@ project writer, explicit `slideId`, unified keyboard dispatcher, Rust tests.
 - **Streamed export.** `begin_export` → `write_export_slide` (raw bytes per slide, no base64 or JSON) → `commit_export` (moves staged files into the output folder) / `abort_export`. Slide N+1 renders while N is written; peak memory is one or two slides. Cancel works until the commit and leaves nothing behind. Staging lives in app data and is cleared at launch.
 - Tests: `scripts/validate-saves.mjs` (17 checks, mutation-verified against the old race), plus Rust tests for the backup and export commit (21 total).
 - **Not verified in the running app:** export timing versus the old path, byte-identical output (WebKit uses one encoder for `toBlob` and `toDataURL`, so output should match), and the quit dialog.
+
+### ✅ Deferred-bug pass (2026-12-18, owner-approved) — uncommitted at time of writing
+Each fix has a UI test that failed before it and passes after.
+- **Right-click selects** the photo under the cursor, then opens its menu (menu always acts on the selection).
+- **⌘Z mid-action** cancels that action via one pattern, `services/gestureSession.ts`: resize/rotate, crop corner/edge/box drag, Option+drag pan, Option+scroll zoom burst, layer and slide drag-reorder, colour-picker drag (element drag, dial, toolbar wheel and scrub already did). Spec: `e2e/undo-gestures.spec.ts`.
+- **F-fill** makes the frame upright; straighten angle and flips kept, crop re-fitted.
+- **Focus / Tab** use the rotated footprint (right slide, right scroll target).
+- **Duplicate Slide** copies only the slide's own photos (home-slide rule); overhangs stay with their slide.
+- **One copy routine** (`services/elementCopies.ts`) for paste, duplicate, duplicate slide; a copy's image file falls back to the source photo's own file when the original is missing; a paste into another project adds the media to its pool.
+- **Pool lists every image used**: deleting in-use media turns its photos into empty frames (one undo restores both).
+- **Media pool**: empty-area menu no longer reappears on its own; relink message auto-closes despite redraws.
+- **JPEG/PNG (+gif/webp/bmp) only**, one list `constants/imageFormats.ts` + Rust `is_image_file`; TIFF dropped (image crate's tiff feature kept so existing TIFF media still thumbnails).
+- **Crop**: angle box accepts negatives; cancel restores the exact pre-crop fields and saves nothing when nothing changed; entering crop only writes if a save is pending.
+- Minor: drag handlers and F/R/S lookups no longer rebuilt per edit; crop Enter/Escape bound once; resize minimum is 20 design px everywhere.
+- **Canvas alignment on return**: react-konva rebuilding its Stage (React dev double-mount) left content 24px/30px off the backdrop until the next scroll; CanvasStage now re-syncs the viewport on every Stage mount.
+- Not changed: editor draw-during-decode hazard (needs a shared image object, only seen in the test fake).

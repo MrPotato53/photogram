@@ -15,9 +15,10 @@ When a test fails, Playwright keeps a screenshot and a trace in `test-results/`.
 
 | Spec | Covers | Interference tested |
 |---|---|---|
-| `canvas` | select, drag, nudge, delete, duplicate, copy/paste, lock, the edit bar's slide-relative X, context menus | an edit while a slow asset copy is still running |
-| `crop` | flipped/rotated rendering, enter/cancel/apply, zoom, moving the crop window | lock blocks crop |
-| `media` | import, drag onto the canvas, deleting in-use media | leaving the project during a slow import |
+| `canvas` | select, drag, nudge, delete, duplicate, copy/paste, lock, the edit bar's slide-relative X, context menus, right-click selects, F-fill of a tilted photo, focusing a rotated photo, Duplicate Slide copies only the slide's own photos, copies get their own file (even with the original moved), paste into another project adds the media | an edit while a slow asset copy is still running |
+| `crop` | flipped/rotated rendering, enter/cancel/apply, zoom, moving the crop window, typing a negative angle, cancel leaves an uncropped photo untouched and unsaved | lock blocks crop |
+| `media` | import, drag onto the canvas, deleting in-use media leaves empty frames (one undo restores), the empty-area menu, the relink message, JPEG/PNG-only pickers | leaving the project during a slow import; the panel redrawing while the relink message waits to close |
+| `undo-gestures` | ⌘Z mid-action cancels that action and keeps the earlier edit: resize, rotate, crop corner/edge/box drag, crop zoom burst, layer and slide reordering, colour drag | the action is still in progress when undo arrives |
 | `saves` | failing save → indicator → self-heal, disk-full message, instant slide actions | going Home / closing the tab right after an edit; a failing save while switching projects; deleting a project whose save is failing |
 | `export` | file names, pixels of every exported file, JPEG, subsets, missing photo, disk full, blank-render guard, the fallback without OffscreenCanvas, responsiveness | — |
 | `export-interference` | the export still finishes with the right pixels | going Home, switching projects, closing its tab, editing, undo, deleting the project, two exports at once, cancelling and exporting again, quitting (with and without an export or failing saves) |
